@@ -1,4 +1,3 @@
-"""匿名使用統計模組（僅紀錄 user_id 與查詢行為，不存個資與對話內容）"""
 import csv
 from datetime import datetime, timedelta, timezone
 import io
@@ -20,7 +19,6 @@ _loaded_path: Path | None = None
 
 
 def get_data_dir() -> Path:
-    """回傳資料儲存目錄：優先使用環境變數 DATA_DIR，預設為專案目錄。"""
     custom = os.getenv("DATA_DIR", "").strip()
     if custom:
         return Path(custom)
@@ -83,7 +81,6 @@ def _load_locked(path: Path) -> dict:
 
 
 def _save_safe(path: Path, snapshot: dict) -> bool:
-    """原子寫入 JSON；任何磁碟錯誤僅記警告，絕不拋出例外影響機器人運作。"""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = path.with_suffix(".json.tmp")
@@ -108,7 +105,6 @@ def _prune_daily(daily: dict, today_str: str) -> None:
 
 
 def reset_cache() -> None:
-    """重置記憶體快取（主要供單元測試使用）。"""
     global _state, _loaded_path
     with _lock:
         _state = None
@@ -116,7 +112,6 @@ def reset_cache() -> None:
 
 
 def get_admin_ids() -> set[str]:
-    """解析所有以 ADMIN_USER_ID 開頭的環境變數（如 ADMIN_USER_ID、ADMIN_USER_ID_2、ADMIN_USER_ID_3...）。"""
     ids: set[str] = set()
     for key, val in os.environ.items():
         if key == "ADMIN_USER_ID" or key.startswith("ADMIN_USER_ID_"):
@@ -136,7 +131,6 @@ def record_query(
     counties: list[str] | None = None,
     now: datetime | None = None,
 ) -> None:
-    """紀錄一次匿名查詢行為，絕不拋出例外。"""
     if user_id is None:
         return
     try:
@@ -181,7 +175,6 @@ def record_query(
 
 
 def get_stats_summary(now: datetime | None = None, top_n: int = 5) -> dict:
-    """取得統計摘要資料。"""
     today = _today_tw(now)
     path = get_stats_path()
     with _lock:
@@ -203,7 +196,6 @@ def get_stats_summary(now: datetime | None = None, top_n: int = 5) -> dict:
 
 
 def format_stats_html(summary: dict) -> str:
-    """產生管理員 /stats 指令的 Telegram HTML 摘要報告。"""
     medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"]
     top_counties = summary.get("top_counties") or []
     if top_counties:
@@ -230,7 +222,6 @@ def format_stats_html(summary: dict) -> str:
 
 
 def get_all_user_ids() -> list[int]:
-    """回傳所有曾互動過的匿名 user_id 清單（供管理員 /broadcast 推播用）。"""
     path = get_stats_path()
     with _lock:
         state = _load_locked(path)
@@ -242,7 +233,6 @@ def get_all_user_ids() -> list[int]:
 
 
 def get_daily_trend(days: int = 7, now: datetime | None = None) -> list[dict]:
-    """取得近 N 日（臺灣時間 UTC+8）每日查詢量與活躍人數趨勢。"""
     dt = now if now is not None else datetime.now(TW_TZ)
     dt = dt.replace(tzinfo=TW_TZ) if dt.tzinfo is None else dt.astimezone(TW_TZ)
     path = get_stats_path()
@@ -264,7 +254,6 @@ def get_daily_trend(days: int = 7, now: datetime | None = None) -> list[dict]:
 
 
 def export_stats_csv(now: datetime | None = None) -> tuple[str, bytes]:
-    """匯出 UTF-8-BOM CSV 統計報表（Excel 直接開啟不亂碼），回傳 (檔名, bytes)。"""
     summary = get_stats_summary(now=now, top_n=100)
     trend = get_daily_trend(days=MAX_DAILY_DAYS, now=now)
     buf = io.StringIO()
@@ -295,7 +284,6 @@ def export_stats_csv(now: datetime | None = None) -> tuple[str, bytes]:
 
 
 def reset_stats() -> bool:
-    """清空全部匿名使用統計資料並寫回磁碟。"""
     global _state, _loaded_path
     path = get_stats_path()
     with _lock:

@@ -1,6 +1,5 @@
 FROM python:3.12-slim
 
-# 安裝繁體中文字型，避免雲端環境繪製 matplotlib 圖表出現亂碼方塊
 RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*

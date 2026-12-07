@@ -1,4 +1,3 @@
-"""輕量本機儲存：管理使用者的「我的關注縣市」清單"""
 import json
 import os
 from pathlib import Path
@@ -34,7 +33,6 @@ def get_favorites(user_id: int) -> list[str]:
 
 
 def toggle_favorite(user_id: int, county: str) -> tuple[bool, list[str]]:
-    """切換收藏狀態，回傳 (是否已收藏, 最新清單)。"""
     data = _load()
     key = str(user_id)
     favs = data.get(key, [])

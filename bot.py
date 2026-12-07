@@ -1,4 +1,3 @@
-"""Telegram 旗艦版空品監測機器人（非同步防阻塞、逾時降級容錯、互動選單、GPS 定位、情境評分、雙城 PK）"""
 import asyncio
 from datetime import datetime
 import hashlib
@@ -108,7 +107,6 @@ def _format_uptime(seconds: float) -> str:
 
 
 async def _check_maintenance(target_msg, user_id: int | None) -> bool:
-    """若維護模式開啟且非管理員，回覆維護公告並回傳 True。"""
     if _maintenance_enabled and not is_admin(user_id):
         await target_msg.reply_text(_maintenance_msg)
         return True
@@ -116,7 +114,6 @@ async def _check_maintenance(target_msg, user_id: int | None) -> bool:
 
 
 def _track_query(user_id: int | None, county: str | None = None, counties: list[str] | None = None) -> None:
-    """非阻塞背景紀錄匿名查詢統計，不影響查詢速度也不拋出例外。"""
     if user_id is None:
         return
     try:
@@ -207,7 +204,6 @@ def pk_region2_inline(city1: str, rkey: str) -> InlineKeyboardMarkup:
 
 
 async def _edit_or_reply(msg, text: str, reply_markup: InlineKeyboardMarkup):
-    """若原訊息為純文字則原地更新按鈕避免洗版；若原訊息為圖片卡片則發送新訊息。"""
     try:
         if msg.text:
             await msg.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
@@ -247,7 +243,6 @@ def county_action_buttons(county_name: str, user_id: int) -> InlineKeyboardMarku
 
 
 async def _reply_photo_safe(target_msg, buf, caption: str, reply_markup=None):
-    """圖片上傳若逾時，自動降級為純文字報告，確保使用者一定收到回覆。"""
     full_caption = caption + _stale_banner()
     try:
         if len(full_caption) <= 1020:
@@ -1081,7 +1076,6 @@ async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
-    """全域例外與逾時攔截，並針對持續性 Telegram Polling 衝突自動退出讓雲端重啟恢復。"""
     global _conflict_streak
     err = context.error
     if isinstance(err, Conflict):
@@ -1117,7 +1111,7 @@ async def post_init(app: Application):
 
 def _is_polling_healthy() -> bool:
     if not _bot_ready:
-        return True  # 啟動階段允許 Render 綁定 Port
+        return True
     if _bot_app is None or _bot_app.updater is None:
         return False
     return bool(_bot_app.updater.running)
@@ -1145,7 +1139,6 @@ class _HealthHandler(BaseHTTPRequestHandler):
 
 
 def _start_health_server():
-    """若雲端平台（如 Render Free Web Service）提供 PORT 環境變數，啟動輕量健康檢查伺服器。"""
     port_str = os.getenv("PORT")
     if not port_str:
         return
@@ -1157,7 +1150,6 @@ def _start_health_server():
 
 
 def _get_webhook_url() -> str | None:
-    """若部署於 Render（自動提供 RENDER_EXTERNAL_URL）或手動設定 WEBHOOK_URL，回傳 HTTPS 基底網址。"""
     raw = (os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
     if raw.startswith("https://"):
         return raw
@@ -1183,7 +1175,6 @@ def _build_application(use_webhook: bool) -> Application:
     app.add_handler(CommandHandler("fav", fav_cmd))
     app.add_handler(CommandHandler("compare", compare_cmd))
     app.add_handler(CommandHandler("myid", myid_cmd))
-    # 管理員專屬指令（皆受 ADMIN_USER_ID 權限保護）
     app.add_handler(CommandHandler("admin", admin_cmd))
     app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("trend", trend_cmd))
@@ -1204,7 +1195,6 @@ def _build_application(use_webhook: bool) -> Application:
 
 
 async def _run_webhook(app: Application, base_url: str, port: int) -> None:
-    """在 Render Web Service 上以原生 Telegram Webhook 模式運行（零 Polling 衝突、支援自動喚醒與健康檢查）。"""
     import tornado.web
 
     secret = hashlib.sha256(TOKEN.encode("utf-8")).hexdigest()[:32]
@@ -1270,7 +1260,6 @@ async def _run_webhook(app: Application, base_url: str, port: int) -> None:
                 await asyncio.sleep(3)
 
         await stop_event.wait()
-        # 結束時不刪除 Webhook，確保 Render 零停機切換新舊容器時無縫銜接
         await app.stop()
     http_server.stop()
 
@@ -1285,14 +1274,14 @@ def main():
         port = int(os.getenv("PORT", "10000"))
         app = _build_application(use_webhook=True)
         _bot_app = app
-        print(f"旗艦版空品機器人啟動中（Webhook 模式：{webhook_url}）…")
+        print(f"空品機器人啟動中（Webhook：{webhook_url}）…")
         asyncio.run(_run_webhook(app, webhook_url, port))
         return
 
     _start_health_server()
     app = _build_application(use_webhook=False)
     _bot_app = app
-    print("旗艦版空品機器人啟動中（Polling 模式，含逾時容錯與自動恢復機制）…")
+    print("空品機器人啟動中（Polling）...")
     app.run_polling(
         drop_pending_updates=True,
         bootstrap_retries=-1,

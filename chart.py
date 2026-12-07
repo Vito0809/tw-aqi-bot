@@ -1,4 +1,3 @@
-"""深色科技儀表板風格圖表模組（縣市儀表板、雙城 PK、全臺 22 縣市總覽、全臺紅黑榜）"""
 import io
 
 import matplotlib
@@ -64,7 +63,6 @@ def _short_site_label(s: dict) -> str:
 
 
 def make_comparison_chart(sites: list[dict], all_sites: list[dict], custom_title: str = None) -> io.BytesIO:
-    """深色 3 合 1 儀表板：上 AQI 長條圖、下左 PM2.5 長條圖、下右 4 大污染物平均組成。"""
     avg_aqi = _avg([s["aqi"] for s in all_sites])
     avg_pm = _avg([s["pm25"] for s in all_sites])
     county = sites[0]["county"]
@@ -105,7 +103,6 @@ def make_comparison_chart(sites: list[dict], all_sites: list[dict], custom_title
     fig.text(0.5, 0.922, f"更新時間：{pubtime}　｜　全臺即時均值 AQI {avg_aqi} / PM2.5 {avg_pm} μg/m³",
              ha="center", fontsize=9.5, color=MUTED)
 
-    # 1. 上方全寬：AQI
     _style_ax(ax_aqi)
     bars1 = ax_aqi.bar(labels, aqi_vals, color=[_aqi_color(v if v > 0 else None) for v in aqi_vals], width=0.58)
     ax_aqi.set_title("空氣品質指標 AQI（依環境部官方分級著色）", fontsize=11, pad=8, loc="left", color=TEXT)
@@ -122,7 +119,6 @@ def make_comparison_chart(sites: list[dict], all_sites: list[dict], custom_title
     if len(labels) > 7:
         ax_aqi.tick_params(axis="x", rotation=28, labelsize=8.2)
 
-    # 2. 下左：PM2.5
     _style_ax(ax_pm)
     bars2 = ax_pm.bar(labels, pm_vals, color="#6366f1", width=0.58)
     ax_pm.set_title("細懸浮微粒 PM2.5 (μg/m³)", fontsize=10.5, pad=8, loc="left", color=TEXT)
@@ -138,7 +134,6 @@ def make_comparison_chart(sites: list[dict], all_sites: list[dict], custom_title
     if len(labels) > 5:
         ax_pm.tick_params(axis="x", rotation=35 if len(labels) > 8 else 25, labelsize=7.5 if len(labels) > 8 else 8)
 
-    # 3. 下右：區域多污染物平均組成
     _style_ax(ax_pol)
     pol_specs = [("PM2.5", "pm25", "#818cf8"), ("PM10", "pm10", "#38bdf8"),
                  ("O3", "o3", "#34d399"), ("NO2", "no2", "#fbbf24")]
@@ -166,7 +161,6 @@ def make_comparison_chart(sites: list[dict], all_sites: list[dict], custom_title
 
 
 def make_ranking_chart(all_sites: list[dict]) -> io.BytesIO:
-    """全臺空氣最佳 Top 5 vs 最差 Top 5 左右對比長條圖。"""
     valid = sorted([s for s in all_sites if s["aqi"] is not None], key=lambda x: x["aqi"])
     best5 = valid[:5]
     worst5 = valid[-5:][::-1]
@@ -204,7 +198,6 @@ def make_ranking_chart(all_sites: list[dict]) -> io.BytesIO:
 
 
 def make_compare_chart(sites_a: list[dict], sites_b: list[dict]) -> io.BytesIO:
-    """雙城空品 PK 群組長條對比圖（AQI、PM2.5、PM10、O3、NO2）。"""
     ca, cb = sites_a[0]["county"], sites_b[0]["county"]
     pubtime = sites_a[0].get("publishtime") or ""
 
@@ -250,7 +243,6 @@ def make_compare_chart(sites_a: list[dict], sites_b: list[dict]) -> io.BytesIO:
 
 
 def make_overview_chart(all_sites: list[dict]) -> io.BytesIO:
-    """全臺 22 縣市平均 AQI 總覽長條圖。"""
     rows = get_county_summary(all_sites)
     avg_tw = _avg([r["aqi"] for r in rows])
     pubtime = all_sites[0]["publishtime"] if all_sites else ""
@@ -289,14 +281,12 @@ def make_overview_chart(all_sites: list[dict]) -> io.BytesIO:
 
 
 def make_stats_chart(summary: dict) -> io.BytesIO:
-    """深色科技風管理員使用統計圖表（KPI 摘要 + 熱門查詢縣市 Top 5 排行）。"""
     top_counties = summary.get("top_counties") or []
     date_tw = summary.get("date_tw", "")
 
     fig = plt.figure(figsize=(8.4, 5.8), dpi=160, facecolor=BG)
     gs = fig.add_gridspec(2, 1, height_ratios=[0.34, 1.0], hspace=0.35)
 
-    # 上方 KPI 摘要區
     ax_kpi = fig.add_subplot(gs[0])
     ax_kpi.set_facecolor(BG)
     ax_kpi.axis("off")
@@ -326,7 +316,6 @@ def make_stats_chart(summary: dict) -> io.BytesIO:
             color=MUTED, transform=ax_kpi.transAxes,
         )
 
-    # 下方熱門查詢縣市 Top 5 長條圖
     ax = fig.add_subplot(gs[1])
     _style_ax(ax)
     ax.grid(axis="x", linestyle="--", alpha=0.35, color=GRID)
@@ -376,7 +365,6 @@ def make_stats_chart(summary: dict) -> io.BytesIO:
 
 
 def make_trend_chart(trend: list[dict], summary: dict) -> io.BytesIO:
-    """深色科技風近 7 日使用趨勢圖（柱狀：每日查詢次數；折線：每日活躍人數）。"""
     dates = [r["date"] for r in trend]
     queries = [r["queries"] for r in trend]
     users = [r["users"] for r in trend]

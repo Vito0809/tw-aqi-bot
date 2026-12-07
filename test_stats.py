@@ -1,4 +1,3 @@
-"""管理員使用統計模組與圖表單元測試"""
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -46,12 +45,9 @@ class TestUsageStats(unittest.TestCase):
         for uid, county in counties_seq:
             stats.record_query(uid, county=county, now=day1)
 
-        # 雙城 PK：算 1 次查詢，兩個縣市各 +1
         stats.record_query(102, counties=["臺北市", "高雄市"], now=day1)
-        # 不帶縣市的全臺查詢（例如 /overview）
         stats.record_query(103, now=day1)
 
-        # 驗證持久化：清空記憶體快取後從 DATA_DIR 重新載入
         self.assertTrue((Path(self._tmp.name) / "usage_stats.json").exists())
         stats.reset_cache()
 
@@ -67,9 +63,7 @@ class TestUsageStats(unittest.TestCase):
         self.assertEqual(summary["top_counties"][2], ("高雄市", 2))
 
     def test_utc_plus_8_day_rollover(self):
-        # 2026-12-07 15:59 UTC == 2026-12-07 23:59 UTC+8
         before_midnight = datetime(2026, 12, 7, 15, 59, tzinfo=timezone.utc)
-        # 2026-12-07 16:01 UTC == 2026-12-08 00:01 UTC+8
         after_midnight = datetime(2026, 12, 7, 16, 1, tzinfo=timezone.utc)
 
         stats.record_query(201, county="臺北市", now=before_midnight)
@@ -97,14 +91,12 @@ class TestUsageStats(unittest.TestCase):
         self.assertTrue(stats.is_admin(789012))
         self.assertFalse(stats.is_admin(111111))
 
-        # 支援全形逗號、頓號、空白、分號與引號
         for raw in ["123456，789012", "123456、789012", "123456 789012", "123456;789012", '"123456, 789012"']:
             os.environ["ADMIN_USER_ID"] = raw
             self.assertTrue(stats.is_admin(123456), raw)
             self.assertTrue(stats.is_admin(789012), raw)
             self.assertFalse(stats.is_admin(111111), raw)
 
-        # 支援多個獨立環境變數 ADMIN_USER_ID、ADMIN_USER_ID_2、ADMIN_USER_ID_3
         os.environ["ADMIN_USER_ID"] = "123456"
         os.environ["ADMIN_USER_ID_2"] = "789012"
         os.environ["ADMIN_USER_ID_3"] = "345678"
@@ -119,7 +111,6 @@ class TestUsageStats(unittest.TestCase):
 
     def test_write_failure_does_not_raise(self):
         with patch.object(Path, "write_text", side_effect=PermissionError("read-only filesystem")):
-            # 寫入失敗不得拋出例外，且記憶體中統計仍正常更新
             stats.record_query(301, county="花蓮縣")
         summary = stats.get_stats_summary()
         self.assertEqual(summary["total_users"], 1)
@@ -147,12 +138,10 @@ class TestUsageStats(unittest.TestCase):
         except ImportError:
             self.skipTest("matplotlib 未安裝於目前測試環境")
 
-        # 空資料圖表不應崩潰
         buf_empty = make_stats_chart(stats.get_stats_summary())
         data_empty = buf_empty.read()
         self.assertTrue(data_empty.startswith(b"\x89PNG"))
 
-        # 有資料圖表應產出有效 PNG
         stats.record_query(601, county="臺中市")
         stats.record_query(602, county="臺北市")
         stats.record_query(602, county="臺中市")
@@ -180,7 +169,7 @@ class TestUsageStats(unittest.TestCase):
 
         fname, csv_bytes = stats.export_stats_csv(now=day3)
         self.assertEqual(fname, "tw_aqi_stats_20261207.csv")
-        self.assertTrue(csv_bytes.startswith(b"\xef\xbb\xbf"))  # UTF-8 BOM
+        self.assertTrue(csv_bytes.startswith(b"\xef\xbb\xbf"))
         csv_text = csv_bytes.decode("utf-8-sig")
         self.assertIn("臺中市", csv_text)
         self.assertIn("2026-12-07", csv_text)

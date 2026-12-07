@@ -1,4 +1,3 @@
-"""環境部空氣品質即時 API 與專業分析模組（快取、氣象擴散判讀、情境星等評分、雙城 PK、GPS 定位、HTML 卡片排版）"""
 import html
 import math
 import os
@@ -21,7 +20,7 @@ REGIONS = {
 
 _CACHE = {"ts": 0.0, "data": [], "stale": False}
 CACHE_TTL = 60
-STALE_MAX_AGE = 3 * 3600  # API 掛點時最多允許降級使用 3 小時內的舊資料
+STALE_MAX_AGE = 3 * 3600
 
 
 def _to_num(v):
@@ -63,7 +62,6 @@ def is_using_stale_cache() -> bool:
 
 
 def get_cache_info() -> dict:
-    """回傳目前環境部 API 快取狀態（供管理員 /health 診斷用）。"""
     data = _CACHE.get("data") or []
     ts = _CACHE.get("ts") or 0.0
     age = round(time.time() - ts, 1) if ts > 0 else None
@@ -79,14 +77,12 @@ def get_cache_info() -> dict:
 
 
 def clear_cache() -> None:
-    """清空記憶體中的環境部 API 快取。"""
     _CACHE["ts"] = 0.0
     _CACHE["data"] = []
     _CACHE["stale"] = False
 
 
 def fetch_all(force: bool = False) -> list[dict]:
-    """取得全臺所有官方測站資料（60 秒快取＋逾時自動重試＋過期快取降級保護）。"""
     now = time.time()
     if not force and _CACHE["data"] and (now - _CACHE["ts"] < CACHE_TTL):
         _CACHE["stale"] = False
@@ -95,12 +91,12 @@ def fetch_all(force: bool = False) -> list[dict]:
         raise RuntimeError("找不到 MOENV_API_KEY，請檢查 .env 檔")
 
     last_err = None
-    for attempt in range(2):  # 最多嘗試 2 次（含 1 次快速重試）
+    for attempt in range(2):
         try:
             resp = requests.get(
                 API_URL,
                 params={"api_key": API_KEY, "format": "JSON", "limit": 1000},
-                timeout=(4, 8),  # 連線 4 秒、讀取 8 秒
+                timeout=(4, 8),
             )
             resp.raise_for_status()
             raw = resp.json()
@@ -116,7 +112,6 @@ def fetch_all(force: bool = False) -> list[dict]:
             if attempt == 0:
                 time.sleep(0.8)
 
-    # 若環境部 API 逾時或異常，但記憶體還有 3 小時內的快取，自動降級回傳舊資料
     if _CACHE["data"] and (now - _CACHE["ts"] < STALE_MAX_AGE):
         _CACHE["stale"] = True
         return _CACHE["data"]
@@ -128,7 +123,6 @@ def normalize_county(name: str) -> str:
 
 
 def query_with_all(user_input: str, force: bool = False):
-    """輸入縣市或測站名稱，回傳 (符合測站清單, 全臺所有測站清單)。"""
     key = normalize_county(user_input)
     all_sites = fetch_all(force=force)
     if not key:
@@ -224,7 +218,6 @@ def _stars(score: int) -> str:
 
 
 def scenario_ratings(sites: list[dict]) -> dict:
-    """依 AQI、PM2.5、PM10、O3、NO2、風速綜合評分 4 大生活情境（1–5 星）。"""
     aqi = _avg([s["aqi"] for s in sites]) or 50
     pm25 = _avg([s["pm25"] for s in sites]) or 10
     pm10 = _avg([s["pm10"] for s in sites]) or 20
@@ -232,22 +225,18 @@ def scenario_ratings(sites: list[dict]) -> dict:
     no2 = _avg([s["no2"] for s in sites]) or 10
     ws = _avg([s["wind_speed"] for s in sites]) or 2.0
 
-    # 1. 戶外運動（看 AQI + O3）
     run_s = 5 if aqi <= 40 and o3 < 50 else 4 if aqi <= 70 else 3 if aqi <= 100 else 2 if aqi <= 140 else 1
     run_txt = {5: "非常適合慢跑與球類運動", 4: "適合戶外運動，注意補充水分", 3: "可正常運動，敏感者縮短時間",
                2: "建議降低強度或改室內運動", 1: "不建議戶外劇烈運動"}[run_s]
 
-    # 2. 陽台曬衣（看 PM10 + PM2.5）
     dry_s = 5 if pm10 <= 25 and pm25 <= 12 else 4 if pm10 <= 45 and pm25 <= 20 else 3 if pm10 <= 70 else 2 if pm10 <= 100 else 1
     dry_txt = {5: "空氣乾爽潔淨，放心晾曬", 4: "適合曬衣，不易沾附落塵", 3: "尚可晾曬，建議傍晚前收回",
                2: "懸浮微粒偏高，衣物易沾灰塵", 1: "建議改室內除濕烘乾"}[dry_s]
 
-    # 3. 過敏／氣喘友善度（看 PM2.5 + NO2）
     allergy_s = 5 if pm25 <= 10 and no2 <= 15 else 4 if pm25 <= 18 and no2 <= 25 else 3 if pm25 <= 30 else 2 if pm25 <= 50 else 1
     allergy_txt = {5: "刺激物極低，敏弱族群安心外出", 4: "風險偏低，隨身備口罩即可", 3: "中度注意，通勤建議配戴口罩",
                    2: "刺激物偏高，建議戴醫療/N95 口罩", 1: "高風險，盡量留在室內並開清淨機"}[allergy_s]
 
-    # 4. 居家開窗通風（看 AQI + 風速）
     vent_s = 5 if aqi <= 50 and ws >= 1.5 else 4 if aqi <= 80 else 3 if aqi <= 110 else 2 if aqi <= 150 else 1
     vent_txt = {5: "開窗對流換氣效果極佳", 4: "可適度開窗保持室內空氣流通", 3: "短時間換氣即可，搭配清淨機",
                 2: "減少開窗，室內開啟空氣清淨機", 1: "建議緊閉門窗並全力開啟清淨機"}[vent_s]
@@ -278,7 +267,6 @@ def format_scenario_html(sites: list[dict]) -> str:
 
 
 def format_county_html(sites: list[dict], all_sites: list[dict]) -> str:
-    """精緻 HTML 卡片主報告（恆控制在 Telegram 1024 字圖片說明上限內）。"""
     county = html.escape(sites[0]["county"])
     pubtime = html.escape(sites[0]["publishtime"])
     ordered = sorted(sites, key=lambda x: (x["aqi"] is not None, x["aqi"] or -1), reverse=True)
@@ -301,7 +289,6 @@ def format_county_html(sites: list[dict], all_sites: list[dict]) -> str:
         "",
     ]
 
-    # 測站超過 8 站時精簡顯示最高 5 站＋最佳 2 站，確保單張圖卡絕不超字拆訊
     display_sites = ordered if len(ordered) <= 8 else (ordered[:5] + [None] + ordered[-2:])
     for s in display_sites:
         if s is None:
@@ -435,7 +422,6 @@ def format_compare_html(sites_a: list[dict], sites_b: list[dict]) -> str:
 
 
 def get_county_summary(all_sites: list[dict]) -> list[dict]:
-    """回傳全臺 22 縣市平均 AQI 與 PM2.5 排行（由高到低）。"""
     groups = {}
     for s in all_sites:
         groups.setdefault(s["county"], []).append(s)

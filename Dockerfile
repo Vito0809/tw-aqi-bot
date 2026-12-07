@@ -10,6 +10,11 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY aqi_api.py chart.py bot.py storage.py analyze.py ./
+RUN chmod 777 /app
 
 ENV PYTHONUNBUFFERED=1
+ENV PORT=7860
+ENV MPLCONFIGDIR=/tmp/matplotlib
+EXPOSE 7860
+
 CMD ["python", "bot.py"]

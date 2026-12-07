@@ -56,6 +56,6 @@ tw-aqi-bot/
 ## 資料來源與第三方服務參考
 
 - **環境部環境資料開放平臺**：[即時空氣品質指標 `aqx_p_432`](https://data.moenv.gov.tw/)（即時空品測站資料來源）
-- **Telegram Bot API**：[Telegram Bots 官方文件](https://core.telegram.org/bots/api)（機器人介面與 Webhook 串接）
+- **Telegram BotFather / Bot API**：[@BotFather](https://t.me/BotFather)（申請與管理機器人 Token）與 [Telegram Bot API](https://core.telegram.org/bots/api)（機器人介面與 Webhook 串接）
 - **Render**：[Render](https://render.com/)（雲端 Docker 容器部署與 HTTPS 託管）
 - **UptimeRobot**：[UptimeRobot](https://uptimerobot.com/)（定時健康檢查與防休眠監控）

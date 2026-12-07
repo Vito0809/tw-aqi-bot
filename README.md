@@ -1,6 +1,6 @@
 # tw-aqi-bot
 
-串接環境部開放資料的臺灣即時空氣品質查詢 Telegram 機器人。
+串接環境部開放資料的臺灣即時空氣品質查詢 Telegram 機器人（`@tw_aqi_helper_bot`）。
 
 ## 功能簡介
 
@@ -10,7 +10,7 @@
 - 雙城空品比較（`/compare` 或輸入 `台北 vs 高雄`，也可直接用按鈕選縣市）
 - 依即時空品與風速提供運動、曬衣、過敏、開窗等生活建議
 - 全臺 22 縣市平均總覽（`/overview`）、紅黑榜（`/rank`）、個人關注清單（`/fav`）
-- 管理員統計與維護工具（`/admin`、`/stats`、`/trend`、`/export_stats` 等，需設定 `ADMIN_USER_ID`）
+- 管理員統計與維護工具（`/admin`、`/stats`、`/trend`、`/export_stats`、`/restart` 等，需設定 `ADMIN_USER_ID`）
 
 ## 檔案說明
 
@@ -53,6 +53,9 @@ tw-aqi-bot/
 2. 在 Environment Variables 設定 `MOENV_API_KEY`、`TELEGRAM_TOKEN`（管理員功能可再加 `ADMIN_USER_ID`，多位管理員可用 `ADMIN_USER_ID_2`…）。
 3. 部署完成後程式會自動偵測 `RENDER_EXTERNAL_URL` 切換為 Webhook 模式運行。
 
-## 資料來源
+## 資料來源與第三方服務參考
 
-- 環境部環境資料開放平臺：[即時空氣品質指標 `aqx_p_432`](https://data.moenv.gov.tw/)
+- **環境部環境資料開放平臺**：[即時空氣品質指標 `aqx_p_432`](https://data.moenv.gov.tw/)（即時空品測站資料來源）
+- **Telegram Bot API**：[Telegram Bots 官方文件](https://core.telegram.org/bots/api)（機器人介面與 Webhook 串接）
+- **Render**：[Render](https://render.com/)（雲端 Docker 容器部署與 HTTPS 託管）
+- **UptimeRobot**：[UptimeRobot](https://uptimerobot.com/)（定時健康檢查與防休眠監控）

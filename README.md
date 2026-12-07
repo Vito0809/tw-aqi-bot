@@ -52,7 +52,7 @@ tw-aqi-bot/
    - 若要啟用管理員指令，部署後先傳 `/myid` 給機器人查出自己的數字 ID，再新增 `ADMIN_USER_ID`（需要多位管理員可直接新增 `ADMIN_USER_ID_2`、`ADMIN_USER_ID_3`…）。
 3. **Webhook 模式與防休眠設定**
    - 初期使用 Polling 模式在 Render 免費版上容易遇到部署切換衝突或連線停擺，因此程式會自動偵測 Render 提供的 `RENDER_EXTERNAL_URL` 切換成 **Webhook 模式**（搭配 `X-Telegram-Bot-Api-Secret-Token` 驗證）。
-   - Render 免費版連續 15 分鐘沒有 HTTP 請求會自動休眠，因此搭配免費免卡的 [UptimeRobot](https://uptimerobot.com/) 建立一個 `HTTP(s)` 監控，設定每 5 分鐘請求一次 Render 網址即可維持 24 小時在線。
+   - Render 免費版連續 15 分鐘沒有 HTTP 請求會自動休眠；若休眠後有使用者傳訊，Webhook 會自動觸發喚醒，但首次冷啟動約需等待 **30～50 秒**，醒來後即恢復秒回。若希望隨時都能立即回應，可搭配免費免卡的 [UptimeRobot](https://uptimerobot.com/) 建立一個 `HTTP(s)` 監控，設定每 5 分鐘請求一次 Render 網址即可避免進入休眠、維持 24 小時在線。
 
 ## 資料來源與第三方服務參考
 

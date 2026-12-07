@@ -47,7 +47,9 @@ from chart import (
     make_comparison_chart,
     make_overview_chart,
     make_ranking_chart,
+    make_stats_chart,
 )
+from stats import format_stats_html, get_stats_summary, is_admin, record_query
 from storage import get_favorites, toggle_favorite
 
 load_dotenv()
@@ -55,6 +57,16 @@ TOKEN = os.getenv("TELEGRAM_TOKEN_V2") or os.getenv("TELEGRAM_TOKEN")
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+
+def _track_query(user_id: int | None, county: str | None = None, counties: list[str] | None = None) -> None:
+    """非阻塞背景紀錄匿名查詢統計，不影響查詢速度也不拋出例外。"""
+    if user_id is None:
+        return
+    try:
+        asyncio.create_task(asyncio.to_thread(record_query, user_id, county, counties))
+    except RuntimeError:
+        record_query(user_id, county=county, counties=counties)
 
 
 def _stale_banner() -> str:
@@ -152,13 +164,15 @@ async def send_county_dashboard(target_msg, user_id: int, query_text: str, force
         )
         return
 
+    county_name = sites[0]["county"]
+    _track_query(user_id, county=county_name)
     caption = format_county_html(sites, all_sites)
     buf = await asyncio.to_thread(make_comparison_chart, sites, all_sites)
-    buttons = county_action_buttons(sites[0]["county"], user_id)
+    buttons = county_action_buttons(county_name, user_id)
     await _reply_photo_safe(target_msg, buf, caption, reply_markup=buttons)
 
 
-async def send_compare(target_msg, name_a: str, name_b: str):
+async def send_compare(target_msg, user_id: int | None, name_a: str, name_b: str):
     await target_msg.chat.send_action(ChatAction.UPLOAD_PHOTO)
     try:
         sites_a, _ = await asyncio.to_thread(query_with_all, name_a)
@@ -172,9 +186,10 @@ async def send_compare(target_msg, name_a: str, name_b: str):
             parse_mode=ParseMode.HTML,
         )
         return
+    ca, cb = sites_a[0]["county"], sites_b[0]["county"]
+    _track_query(user_id, counties=[ca, cb])
     buf = await asyncio.to_thread(make_compare_chart, sites_a, sites_b)
     caption = format_compare_html(sites_a, sites_b)
-    ca, cb = sites_a[0]["county"], sites_b[0]["county"]
     await _reply_photo_safe(
         target_msg,
         buf,
@@ -189,13 +204,14 @@ async def send_compare(target_msg, name_a: str, name_b: str):
     )
 
 
-async def send_rank(target_msg):
+async def send_rank(target_msg, user_id: int | None = None):
     await target_msg.chat.send_action(ChatAction.UPLOAD_PHOTO)
     try:
         all_sites = await asyncio.to_thread(fetch_all)
     except requests.RequestException:
         await target_msg.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
         return
+    _track_query(user_id)
     buf = await asyncio.to_thread(make_ranking_chart, all_sites)
     await _reply_photo_safe(
         target_msg,
@@ -211,13 +227,14 @@ async def send_rank(target_msg):
     )
 
 
-async def send_overview(target_msg):
+async def send_overview(target_msg, user_id: int | None = None):
     await target_msg.chat.send_action(ChatAction.UPLOAD_PHOTO)
     try:
         all_sites = await asyncio.to_thread(fetch_all)
     except requests.RequestException:
         await target_msg.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
         return
+    _track_query(user_id)
     buf = await asyncio.to_thread(make_overview_chart, all_sites)
     await _reply_photo_safe(
         target_msg,
@@ -248,6 +265,7 @@ async def send_favorites(target_msg, user_id: int):
     except requests.RequestException:
         await target_msg.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
         return
+    _track_query(user_id)
     rows = [
         [InlineKeyboardButton(f"📊 {c}", callback_data=f"county:{c}") for c in favs[i:i + 3]]
         for i in range(0, len(favs), 3)
@@ -259,6 +277,20 @@ async def send_favorites(target_msg, user_id: int):
         format_favorites_html(favs, all_sites) + _stale_banner(),
         parse_mode=ParseMode.HTML,
         reply_markup=InlineKeyboardMarkup(rows),
+    )
+
+
+async def send_stats(target_msg):
+    await target_msg.chat.send_action(ChatAction.UPLOAD_PHOTO)
+    summary = await asyncio.to_thread(get_stats_summary)
+    buf = await asyncio.to_thread(make_stats_chart, summary)
+    await _reply_photo_safe(
+        target_msg,
+        buf,
+        format_stats_html(summary),
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔄 重新整理統計", callback_data="admin:stats")],
+        ]),
     )
 
 
@@ -295,11 +327,11 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def rank_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await send_rank(update.message)
+    await send_rank(update.message, update.effective_user.id)
 
 
 async def overview_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await send_overview(update.message)
+    await send_overview(update.message, update.effective_user.id)
 
 
 async def fav_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -314,7 +346,23 @@ async def compare_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode=ParseMode.HTML,
         )
         return
-    await send_compare(update.message, context.args[0], context.args[1])
+    await send_compare(update.message, update.effective_user.id, context.args[0], context.args[1])
+
+
+async def myid_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    await update.message.reply_text(
+        f"🆔 你的 Telegram <code>user_id</code>：<code>{user_id}</code>\n"
+        f"💡 若要啟用管理員統計功能，請將此數字填入雲端平台的環境變數 <code>ADMIN_USER_ID</code>。",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("⛔ 此指令僅限管理員使用。")
+        return
+    await send_stats(update.message)
 
 
 async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -325,6 +373,7 @@ async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except requests.RequestException:
         await update.message.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
         return
+    _track_query(update.effective_user.id, county=nearest[0]["county"] if nearest else None)
     buf = await asyncio.to_thread(make_comparison_chart, nearest, all_sites, "離你最近的 3 座環境部測站空品對比")
     await _reply_photo_safe(
         update.message,
@@ -349,19 +398,27 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
         return
 
+    if data == "admin:stats":
+        if not is_admin(user_id):
+            await q.answer("⛔ 僅限管理員使用", show_alert=True)
+            return
+        await q.answer()
+        await send_stats(q.message)
+        return
+
     await q.answer()
 
     if data == "menu":
         await q.message.reply_text("🎛️ <b>快速導覽選單</b>", parse_mode=ParseMode.HTML, reply_markup=main_menu_inline())
     elif data == "rank":
-        await send_rank(q.message)
+        await send_rank(q.message, user_id)
     elif data == "overview":
-        await send_overview(q.message)
+        await send_overview(q.message, user_id)
     elif data == "favs":
         await send_favorites(q.message, user_id)
     elif data.startswith("pk:"):
         a, b = data.split(":", 1)[1].split("|", 1)
-        await send_compare(q.message, a, b)
+        await send_compare(q.message, user_id, a, b)
     elif data.startswith("region:"):
         rkey = data.split(":", 1)[1]
         rname, counties = REGIONS[rkey]
@@ -387,6 +444,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
             return
         if sites:
+            _track_query(user_id, county=sites[0]["county"])
             await q.message.reply_text(format_scenario_html(sites) + _stale_banner(), parse_mode=ParseMode.HTML)
     elif data.startswith("detail:"):
         county = data.split(":", 1)[1]
@@ -396,27 +454,29 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
             return
         if sites:
+            _track_query(user_id, county=sites[0]["county"])
             await q.message.reply_text(format_detail_html(sites) + _stale_banner(), parse_mode=ParseMode.HTML)
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
+    user_id = update.effective_user.id
     if "紅黑榜" in text:
-        await send_rank(update.message)
+        await send_rank(update.message, user_id)
         return
     if "我的關注" in text:
-        await send_favorites(update.message, update.effective_user.id)
+        await send_favorites(update.message, user_id)
         return
     if "總覽" in text:
-        await send_overview(update.message)
+        await send_overview(update.message, user_id)
         return
 
     m = re.match(r"^(\S+)\s*(?:vs\.?|VS\.?|比|對比)\s*(\S+)$", text)
     if m:
-        await send_compare(update.message, m.group(1), m.group(2))
+        await send_compare(update.message, user_id, m.group(1), m.group(2))
         return
 
-    await send_county_dashboard(update.message, update.effective_user.id, text)
+    await send_county_dashboard(update.message, user_id, text)
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
@@ -486,6 +546,8 @@ def main():
     app.add_handler(CommandHandler("overview", overview_cmd))
     app.add_handler(CommandHandler("fav", fav_cmd))
     app.add_handler(CommandHandler("compare", compare_cmd))
+    app.add_handler(CommandHandler("stats", stats_cmd))
+    app.add_handler(CommandHandler("myid", myid_cmd))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.LOCATION, handle_location))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))

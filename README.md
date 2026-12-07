@@ -25,7 +25,8 @@ tw_aqi_bot/
 ├── aqi_api.py        # 環境部 API 串接、快取容錯、GPS 距離、氣象與生活指數分析
 ├── chart.py          # Matplotlib 深色儀表板、雙城 PK、全臺總覽與紅黑榜圖表
 ├── analyze.py        # pandas 歷史／即時資料清理、groupby 統計與靜態分析圖表
-├── storage.py        # 個人關注縣市輕量本機儲存
+├── storage.py        # 個人關注縣市輕量本機儲存（支援 DATA_DIR）
+├── stats.py          # 管理員匿名使用統計（/stats、/myid，支援 UTC+8 與 DATA_DIR）
 ├── requirements.txt  # Python 套件清單
 ├── Dockerfile        # 雲端部署用映像檔（內建 Noto Sans CJK 中文字型）
 ├── Procfile          # Railway / Render Worker 啟動設定
@@ -46,6 +47,7 @@ tw_aqi_bot/
    ```env
    MOENV_API_KEY=你的環境部APIKey
    TELEGRAM_TOKEN=你的TelegramBotToken
+   ADMIN_USER_ID=你的TelegramUserID
    ```
 3. 啟動機器人：
    ```bash
@@ -60,16 +62,18 @@ tw_aqi_bot/
 
 ---
 
-## ☁️ 雲端 24 小時部署（Railway / Render / Fly.io）
+## ☁️ 雲端 24 小時部署（Railway / Render / Hugging Face Spaces）
 
 本專案已內建 `Dockerfile`（預裝 `fonts-noto-cjk` 確保雲端圖表中文不亂碼）：
 
 1. 將此專案推送到你的 GitHub 倉庫。
-2. 在 **Railway**（或 **Render** 的 Background Worker）選擇 **Deploy from GitHub repo**。
+2. 在 **Render**（Web Service / Docker）或 **Railway** 選擇 **Deploy from GitHub repo**。
 3. 平台會自動偵測 `Dockerfile` 建置並執行 `python bot.py`。
-4. 在平台的 **Variables / Environment** 設定兩個環境變數：
-   - `MOENV_API_KEY`
-   - `TELEGRAM_TOKEN`
+4. 在平台的 **Variables / Environment** 設定環境變數：
+   - `MOENV_API_KEY`（必填）
+   - `TELEGRAM_TOKEN`（必填）
+   - `ADMIN_USER_ID`（選填，傳 `/myid` 給機器人即可查出，設定後可用 `/stats` 查看管理員儀表板）
+   - `DATA_DIR`（選填，若平台有掛載持久化 Volume 可填入路徑如 `/data`）
 5. 部署完成即可全天候 24 小時在線運作。
 
 ---

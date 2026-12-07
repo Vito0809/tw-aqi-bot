@@ -1,21 +1,32 @@
 """輕量本機儲存：管理使用者的「我的關注縣市」清單"""
 import json
+import os
 from pathlib import Path
 
-DB_PATH = Path(__file__).parent / "favorites.json"
+
+def _db_path() -> Path:
+    custom = os.getenv("DATA_DIR", "").strip()
+    base = Path(custom) if custom else Path(__file__).parent
+    return base / "favorites.json"
 
 
 def _load() -> dict:
-    if not DB_PATH.exists():
+    path = _db_path()
+    if not path.exists():
         return {}
     try:
-        return json.loads(DB_PATH.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return {}
 
 
 def _save(data: dict):
-    DB_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        path = _db_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def get_favorites(user_id: int) -> list[str]:

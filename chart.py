@@ -286,3 +286,91 @@ def make_overview_chart(all_sites: list[dict]) -> io.BytesIO:
     plt.close(fig)
     buf.seek(0)
     return buf
+
+
+def make_stats_chart(summary: dict) -> io.BytesIO:
+    """深色科技風管理員使用統計圖表（KPI 摘要 + 熱門查詢縣市 Top 5 排行）。"""
+    top_counties = summary.get("top_counties") or []
+    date_tw = summary.get("date_tw", "")
+
+    fig = plt.figure(figsize=(8.4, 5.8), dpi=160, facecolor=BG)
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.34, 1.0], hspace=0.35)
+
+    # 上方 KPI 摘要區
+    ax_kpi = fig.add_subplot(gs[0])
+    ax_kpi.set_facecolor(BG)
+    ax_kpi.axis("off")
+
+    kpis = [
+        ("累積不重複人數", f"{summary.get('total_users', 0):,}", "#38bdf8"),
+        ("今日活躍人數", f"{summary.get('today_users', 0):,}", "#22c55e"),
+        ("累積總查詢次數", f"{summary.get('total_queries', 0):,}", "#a855f7"),
+        ("今日查詢次數", f"{summary.get('today_queries', 0):,}", "#f59e0b"),
+    ]
+    for i, (label, value, accent) in enumerate(kpis):
+        x0 = i * 0.255
+        rect = plt.Rectangle(
+            (x0, 0.05), 0.235, 0.88,
+            facecolor=CARD, edgecolor=GRID, linewidth=1.2,
+            transform=ax_kpi.transAxes,
+        )
+        ax_kpi.add_patch(rect)
+        ax_kpi.text(
+            x0 + 0.1175, 0.64, value,
+            ha="center", va="center", fontsize=17, fontweight="bold",
+            color=accent, transform=ax_kpi.transAxes,
+        )
+        ax_kpi.text(
+            x0 + 0.1175, 0.25, label,
+            ha="center", va="center", fontsize=8.8,
+            color=MUTED, transform=ax_kpi.transAxes,
+        )
+
+    # 下方熱門查詢縣市 Top 5 長條圖
+    ax = fig.add_subplot(gs[1])
+    _style_ax(ax)
+    ax.grid(axis="x", linestyle="--", alpha=0.35, color=GRID)
+    ax.grid(axis="y", visible=False)
+    ax.set_title("最常被查詢縣市 Top 5", fontsize=11.5, pad=10, loc="left", color=TEXT, fontweight="bold")
+
+    if top_counties:
+        names = [c for c, _ in top_counties][::-1]
+        vals = [cnt for _, cnt in top_counties][::-1]
+        palette = ["#38bdf8", "#0ea5e9", "#6366f1", "#8b5cf6", "#ec4899"]
+        bar_colors = palette[:len(names)][::-1]
+
+        bars = ax.barh(names, vals, color=bar_colors, height=0.58)
+        xmax = max(vals, default=1) * 1.22 + 1
+        ax.set_xlim(0, xmax)
+        ax.set_xlabel("查詢次數")
+        for bar, v in zip(bars, vals):
+            ax.text(
+                v + xmax * 0.02,
+                bar.get_y() + bar.get_height() / 2,
+                f"{v:,} 次",
+                va="center", ha="left", fontsize=9.5, fontweight="bold", color=TEXT,
+            )
+    else:
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.text(
+            0.5, 0.5, "尚無縣市查詢紀錄",
+            ha="center", va="center", fontsize=12, color=MUTED,
+            transform=ax.transAxes,
+        )
+
+    fig.suptitle("管理員使用統計儀表板", fontsize=14.5, fontweight="bold", color=TEXT, y=0.96)
+    fig.text(
+        0.5, 0.905,
+        f"統計基準日：{date_tw}（臺灣時間 UTC+8）　｜　匿名統計（不存個資與對話）",
+        ha="center", fontsize=9.2, color=MUTED,
+    )
+    fig.text(0.97, 0.018, "管理員專用｜@tw_aqi_helper_bot", ha="right", fontsize=8, color=MUTED)
+    fig.subplots_adjust(left=0.14, right=0.95, top=0.86, bottom=0.10)
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=BG)
+    plt.close(fig)
+    buf.seek(0)
+    return buf
+

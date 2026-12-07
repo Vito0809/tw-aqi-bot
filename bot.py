@@ -1,13 +1,16 @@
 """Telegram 旗艦版空品監測機器人（非同步防阻塞、逾時降級容錯、互動選單、GPS 定位、情境評分、雙城 PK）"""
 import asyncio
 from datetime import datetime
+import hashlib
 import html
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
+import json
 import logging
 import os
 import platform
 import re
+import signal
 import threading
 import time
 
@@ -509,11 +512,13 @@ async def send_health(target_msg):
     admin_count = len(get_admin_ids())
     env_admin = f"✅ ({admin_count} 人)" if admin_count else "❌"
     env_data_dir = f"<code>{html.escape(str(data_dir))}</code>"
+    mode_txt = "⚡ Webhook（自動喚醒／零衝突）" if _get_webhook_url() else "🔄 Polling"
 
     text = (
         "🩺 <b>系統健康狀態診斷</b>\n"
         "<blockquote>"
         f"• 服務狀態：{maint_txt}\n"
+        f"• 運行模式：{mode_txt}\n"
         f"• 啟動時間（UTC+8）：<code>{BOT_START_TW}</code>\n"
         f"• 持續運行：<b>{uptime}</b>\n"
         f"• Python 版本：<code>{platform.python_version()}</code>"
@@ -1101,21 +1106,26 @@ def _start_health_server():
     print(f"Health check server listening on 0.0.0.0:{port}")
 
 
-def main():
-    global _bot_app
-    if not TOKEN:
-        raise RuntimeError("找不到 TELEGRAM_TOKEN，請檢查 .env 檔")
-    _start_health_server()
-    app = (
+def _get_webhook_url() -> str | None:
+    """若部署於 Render（自動提供 RENDER_EXTERNAL_URL）或手動設定 WEBHOOK_URL，回傳 HTTPS 基底網址。"""
+    raw = (os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+    if raw.startswith("https://"):
+        return raw
+    return None
+
+
+def _build_application(use_webhook: bool) -> Application:
+    builder = (
         Application.builder()
         .token(TOKEN)
         .connect_timeout(15)
         .read_timeout(20)
         .write_timeout(20)
         .post_init(post_init)
-        .build()
     )
-    _bot_app = app
+    if use_webhook:
+        builder = builder.updater(None)
+    app = builder.build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("rank", rank_cmd))
@@ -1138,7 +1148,99 @@ def main():
     app.add_handler(MessageHandler(filters.LOCATION, handle_location))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_error_handler(error_handler)
-    print("旗艦版空品機器人啟動中（含逾時容錯、非同步防阻塞與自動恢復機制）…")
+    return app
+
+
+async def _run_webhook(app: Application, base_url: str, port: int) -> None:
+    """在 Render Web Service 上以原生 Telegram Webhook 模式運行（零 Polling 衝突、支援自動喚醒與健康檢查）。"""
+    import tornado.web
+
+    secret = hashlib.sha256(TOKEN.encode("utf-8")).hexdigest()[:32]
+    webhook_endpoint = f"{base_url}/webhook"
+
+    class _HealthCheckHandler(tornado.web.RequestHandler):
+        def get(self):
+            self.set_header("Content-Type", "text/plain; charset=utf-8")
+            self.write("OK - tw-aqi-bot is running (webhook)")
+
+        def head(self):
+            self.set_status(200)
+            self.finish()
+
+    class _TelegramWebhookHandler(tornado.web.RequestHandler):
+        async def post(self):
+            if self.request.headers.get("X-Telegram-Bot-Api-Secret-Token") != secret:
+                self.set_status(403)
+                self.finish("Forbidden")
+                return
+            try:
+                payload = json.loads(self.request.body.decode("utf-8"))
+                update = Update.de_json(payload, app.bot)
+                if update is not None:
+                    await app.update_queue.put(update)
+            except Exception as exc:
+                logger.error("解析 Telegram Webhook 更新失敗：%s", exc)
+            self.set_status(200)
+            self.finish("OK")
+
+    web_app = tornado.web.Application([
+        (r"/", _HealthCheckHandler),
+        (r"/health", _HealthCheckHandler),
+        (r"/webhook", _TelegramWebhookHandler),
+    ])
+    http_server = web_app.listen(port, address="0.0.0.0")
+    print(f"Webhook server listening on 0.0.0.0:{port} -> {webhook_endpoint}")
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass
+
+    async with app:
+        await app.start()
+        for attempt in range(1, 6):
+            try:
+                await app.bot.set_webhook(
+                    url=webhook_endpoint,
+                    secret_token=secret,
+                    drop_pending_updates=False,
+                    allowed_updates=Update.ALL_TYPES,
+                )
+                print(f"Telegram Webhook 註冊成功：{webhook_endpoint}")
+                break
+            except Exception as exc:
+                logger.warning("註冊 Webhook 第 %d 次失敗：%s", attempt, exc)
+                if attempt == 5:
+                    raise
+                await asyncio.sleep(3)
+
+        await stop_event.wait()
+        # 結束時不刪除 Webhook，確保 Render 零停機切換新舊容器時無縫銜接
+        await app.stop()
+    http_server.stop()
+
+
+def main():
+    global _bot_app
+    if not TOKEN:
+        raise RuntimeError("找不到 TELEGRAM_TOKEN，請檢查 .env 檔")
+
+    webhook_url = _get_webhook_url()
+    if webhook_url:
+        port = int(os.getenv("PORT", "10000"))
+        app = _build_application(use_webhook=True)
+        _bot_app = app
+        print(f"旗艦版空品機器人啟動中（Webhook 模式：{webhook_url}）…")
+        asyncio.run(_run_webhook(app, webhook_url, port))
+        return
+
+    _start_health_server()
+    app = _build_application(use_webhook=False)
+    _bot_app = app
+    print("旗艦版空品機器人啟動中（Polling 模式，含逾時容錯與自動恢復機制）…")
     app.run_polling(
         drop_pending_updates=True,
         bootstrap_retries=-1,

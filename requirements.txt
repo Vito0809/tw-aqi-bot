@@ -3,3 +3,4 @@ pandas
 matplotlib
 python-dotenv
 python-telegram-bot>=21
+tornado>=6.4

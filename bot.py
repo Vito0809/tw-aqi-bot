@@ -22,7 +22,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction, ParseMode
-from telegram.error import NetworkError, TimedOut
+from telegram.error import Conflict, NetworkError, TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -83,6 +83,9 @@ BOT_START_TW = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
 _maintenance_enabled = False
 _maintenance_msg = "🔧 系統例行維護中，請稍後再試！"
 _pending_broadcasts: dict[int, str] = {}
+_bot_app: Application | None = None
+_bot_ready = False
+_conflict_streak = 0
 
 
 def _format_uptime(seconds: float) -> str:
@@ -905,8 +908,19 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
-    """全域例外與逾時攔截，避免機器人靜默失敗或崩潰。"""
-    logger.error("處理訊息時發生例外：%s", context.error, exc_info=context.error)
+    """全域例外與逾時攔截，並針對持續性 Telegram Polling 衝突自動退出讓雲端重啟恢復。"""
+    global _conflict_streak
+    err = context.error
+    if isinstance(err, Conflict):
+        _conflict_streak += 1
+        logger.warning("偵測到 Telegram Polling 衝突（連續第 %d 次）：%s", _conflict_streak, err)
+        if _conflict_streak >= 6:
+            logger.error("連續 Polling 衝突達上限，主動結束行程讓雲端平台自動重啟恢復。")
+            os._exit(1)
+        return
+
+    _conflict_streak = 0
+    logger.error("處理訊息時發生例外：%s", err, exc_info=err)
     if isinstance(update, Update) and update.effective_message:
         try:
             await update.effective_message.reply_text("⚠️ 網路連線不穩或回應逾時，請稍後再試一次。")
@@ -915,6 +929,9 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def post_init(app: Application):
+    global _bot_ready, _conflict_streak
+    _bot_ready = True
+    _conflict_streak = 0
     await app.bot.set_my_commands([
         BotCommand("start", "開啟互動主選單與功能介紹"),
         BotCommand("overview", "全臺 22 縣市平均 AQI 總覽圖"),
@@ -925,15 +942,29 @@ async def post_init(app: Application):
     ])
 
 
+def _is_polling_healthy() -> bool:
+    if not _bot_ready:
+        return True  # 啟動階段允許 Render 綁定 Port
+    if _bot_app is None or _bot_app.updater is None:
+        return False
+    return bool(_bot_app.updater.running)
+
+
 class _HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.end_headers()
-        self.wfile.write(b"OK - tw-aqi-bot is running")
+        if _is_polling_healthy():
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"OK - tw-aqi-bot is running")
+        else:
+            self.send_response(503)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"UNHEALTHY - polling stopped")
 
     def do_HEAD(self):
-        self.send_response(200)
+        self.send_response(200 if _is_polling_healthy() else 503)
         self.end_headers()
 
     def log_message(self, format, *args):
@@ -953,6 +984,7 @@ def _start_health_server():
 
 
 def main():
+    global _bot_app
     if not TOKEN:
         raise RuntimeError("找不到 TELEGRAM_TOKEN，請檢查 .env 檔")
     _start_health_server()
@@ -965,6 +997,7 @@ def main():
         .post_init(post_init)
         .build()
     )
+    _bot_app = app
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("rank", rank_cmd))
@@ -987,8 +1020,12 @@ def main():
     app.add_handler(MessageHandler(filters.LOCATION, handle_location))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_error_handler(error_handler)
-    print("旗艦版空品機器人啟動中（含逾時容錯與非同步防阻塞）…")
-    app.run_polling()
+    print("旗艦版空品機器人啟動中（含逾時容錯、非同步防阻塞與自動恢復機制）…")
+    app.run_polling(
+        drop_pending_updates=True,
+        bootstrap_retries=-1,
+        allowed_updates=Update.ALL_TYPES,
+    )
 
 
 if __name__ == "__main__":

@@ -1,8 +1,10 @@
 """Telegram 旗艦版空品監測機器人（非同步防阻塞、逾時降級容錯、互動選單、GPS 定位、情境評分、雙城 PK）"""
 import asyncio
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import logging
 import os
 import re
+import threading
 
 import requests
 from dotenv import load_dotenv
@@ -438,9 +440,37 @@ async def post_init(app: Application):
     ])
 
 
+class _HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"OK - tw-aqi-bot is running")
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        return
+
+
+def _start_health_server():
+    """若雲端平台（如 Render Free Web Service）提供 PORT 環境變數，啟動輕量健康檢查伺服器。"""
+    port_str = os.getenv("PORT")
+    if not port_str:
+        return
+    port = int(port_str)
+    server = HTTPServer(("0.0.0.0", port), _HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    print(f"Health check server listening on 0.0.0.0:{port}")
+
+
 def main():
     if not TOKEN:
         raise RuntimeError("找不到 TELEGRAM_TOKEN，請檢查 .env 檔")
+    _start_health_server()
     app = (
         Application.builder()
         .token(TOKEN)

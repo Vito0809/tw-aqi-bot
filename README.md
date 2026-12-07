@@ -37,26 +37,9 @@ tw-aqi-bot/
    - 在 Telegram 搜尋官方的 [@BotFather](https://t.me/BotFather)，輸入 `/newbot` 依指示設定名稱與帳號。
    - 建立完成後複製系統提供的 HTTP API Token（若忘記可隨時輸入 `/mybots` 查看）。
 
-## 本機執行
-
-1. 建立虛擬環境並安裝套件：
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   pip install -r requirements.txt
-   ```
-2. 複製 `.env.example` 為 `.env`，填入上述兩組金鑰：
-   ```env
-   MOENV_API_KEY=你的環境部APIKey
-   TELEGRAM_TOKEN=你的TelegramBotToken
-   ADMIN_USER_ID=你的TelegramUserID
-   ```
-3. 啟動機器人：
-   ```bash
-   python bot.py
-   ```
-
 ## 雲端 24 小時部署紀錄（Render + UptimeRobot）
+
+本專案全程以雲端部署方式示範與運作（未於本機電腦長期執行），透過 GitHub 連動 Render 自動建置 Docker 容器：
 
 1. **建立 Render Web Service**
    - 登入 [Render](https://render.com/) 後點選 **New → Web Service**（注意：Background Worker 為付費方案，只有 **Web Service** 提供 Free 方案）。

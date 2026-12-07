@@ -1068,6 +1068,18 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_county_dashboard(update.message, user_id, text)
 
 
+async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await _check_maintenance(update.message, update.effective_user.id):
+        return
+    raw_cmd = (update.message.text or "").strip().split()[0]
+    await update.message.reply_text(
+        f"❌ <b>無法辨識的指令：</b><code>{html.escape(raw_cmd)}</code>\n"
+        f"請輸入 /help 查看可用指令，或直接點下方選單查詢空氣品質：",
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_menu_inline(),
+    )
+
+
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     """全域例外與逾時攔截，並針對持續性 Telegram Polling 衝突自動退出讓雲端重啟恢復。"""
     global _conflict_streak
@@ -1186,6 +1198,7 @@ def _build_application(use_webhook: bool) -> Application:
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.LOCATION, handle_location))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+    app.add_handler(MessageHandler(filters.COMMAND, unknown_command))
     app.add_error_handler(error_handler)
     return app
 

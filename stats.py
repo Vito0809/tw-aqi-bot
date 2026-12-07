@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import threading
 
 logger = logging.getLogger(__name__)
@@ -115,14 +116,9 @@ def reset_cache() -> None:
 
 
 def get_admin_ids() -> set[str]:
-    """解析環境變數 ADMIN_USER_ID（支援單一 ID 或逗號分隔多個 ID）。"""
+    """解析環境變數 ADMIN_USER_ID（支援半形/全形逗號、空白、分號、頓號等任意分隔符號）。"""
     raw = os.getenv("ADMIN_USER_ID", "")
-    ids: set[str] = set()
-    for part in raw.split(","):
-        cleaned = part.strip()
-        if cleaned.isdigit():
-            ids.add(cleaned)
-    return ids
+    return set(re.findall(r"\d+", raw))
 
 
 def is_admin(user_id: int | None) -> bool:

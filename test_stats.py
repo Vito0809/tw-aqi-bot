@@ -97,6 +97,13 @@ class TestUsageStats(unittest.TestCase):
         self.assertTrue(stats.is_admin(789012))
         self.assertFalse(stats.is_admin(111111))
 
+        # 支援全形逗號、頓號、空白、分號與引號
+        for raw in ["123456，789012", "123456、789012", "123456 789012", "123456;789012", '"123456, 789012"']:
+            os.environ["ADMIN_USER_ID"] = raw
+            self.assertTrue(stats.is_admin(123456), raw)
+            self.assertTrue(stats.is_admin(789012), raw)
+            self.assertFalse(stats.is_admin(111111), raw)
+
     def test_write_failure_does_not_raise(self):
         with patch.object(Path, "write_text", side_effect=PermissionError("read-only filesystem")):
             # 寫入失敗不得拋出例外，且記憶體中統計仍正常更新

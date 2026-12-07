@@ -142,9 +142,76 @@ def main_menu_inline() -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton("⭐ 我的關注縣市", callback_data="favs"),
-            InlineKeyboardButton("⚔️ 雙城 PK 範例", callback_data="pk:臺北市|高雄市"),
+            InlineKeyboardButton("⚔️ 雙城空品 PK", callback_data="pk_pick1"),
         ],
     ])
+
+
+def pk_step1_inline() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🏙️ 北部地區", callback_data="pk_r1:north"),
+            InlineKeyboardButton("🌤️ 中部地區", callback_data="pk_r1:central"),
+        ],
+        [
+            InlineKeyboardButton("☀️ 南部地區", callback_data="pk_r1:south"),
+            InlineKeyboardButton("🌊 東部與離島", callback_data="pk_r1:east_island"),
+        ],
+        [
+            InlineKeyboardButton("🔥 臺北 vs 高雄", callback_data="pk:臺北市|高雄市"),
+            InlineKeyboardButton("🔥 臺北 vs 臺中", callback_data="pk:臺北市|臺中市"),
+        ],
+        [InlineKeyboardButton("⬅️ 回主選單", callback_data="menu")],
+    ])
+
+
+def pk_region1_inline(rkey: str) -> InlineKeyboardMarkup:
+    _, counties = REGIONS[rkey]
+    rows = [
+        [InlineKeyboardButton(c, callback_data=f"pk_pick2:{c}") for c in counties[i:i + 3]]
+        for i in range(0, len(counties), 3)
+    ]
+    rows.append([InlineKeyboardButton("⬅️ 重新選擇區域", callback_data="pk_pick1")])
+    return InlineKeyboardMarkup(rows)
+
+
+def pk_step2_inline(city1: str) -> InlineKeyboardMarkup:
+    hot_opponents = [c for c in ["臺北市", "臺中市", "高雄市", "臺南市", "新北市", "花蓮縣"] if c != city1][:3]
+    rows = [
+        [InlineKeyboardButton(f"⚡ vs {opp}", callback_data=f"pk:{city1}|{opp}") for opp in hot_opponents],
+        [
+            InlineKeyboardButton("🏙️ 北部地區", callback_data=f"pk_r2:{city1}|north"),
+            InlineKeyboardButton("🌤️ 中部地區", callback_data=f"pk_r2:{city1}|central"),
+        ],
+        [
+            InlineKeyboardButton("☀️ 南部地區", callback_data=f"pk_r2:{city1}|south"),
+            InlineKeyboardButton("🌊 東部與離島", callback_data=f"pk_r2:{city1}|east_island"),
+        ],
+        [InlineKeyboardButton("⬅️ 重選第 1 個縣市", callback_data="pk_pick1")],
+    ]
+    return InlineKeyboardMarkup(rows)
+
+
+def pk_region2_inline(city1: str, rkey: str) -> InlineKeyboardMarkup:
+    _, counties = REGIONS[rkey]
+    candidates = [c for c in counties if c != city1]
+    rows = [
+        [InlineKeyboardButton(c, callback_data=f"pk:{city1}|{c}") for c in candidates[i:i + 3]]
+        for i in range(0, len(candidates), 3)
+    ]
+    rows.append([InlineKeyboardButton("⬅️ 換其他區域", callback_data=f"pk_pick2:{city1}")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _edit_or_reply(msg, text: str, reply_markup: InlineKeyboardMarkup):
+    """若原訊息為純文字則原地更新按鈕避免洗版；若原訊息為圖片卡片則發送新訊息。"""
+    try:
+        if msg.text:
+            await msg.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+            return
+    except Exception:
+        pass
+    await msg.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
 
 
 def quick_reply_keyboard() -> ReplyKeyboardMarkup:
@@ -167,10 +234,10 @@ def county_action_buttons(county_name: str, user_id: int) -> InlineKeyboardMarku
         ],
         [
             InlineKeyboardButton(fav_label, callback_data=f"fav:{county_name}"),
-            InlineKeyboardButton("🔄 立即更新", callback_data=f"refresh:{county_name}"),
+            InlineKeyboardButton("⚔️ 與他城 PK", callback_data=f"pk_pick2:{county_name}"),
         ],
         [
-            InlineKeyboardButton("🗺️ 全臺總覽", callback_data="overview"),
+            InlineKeyboardButton("🔄 立即更新", callback_data=f"refresh:{county_name}"),
             InlineKeyboardButton("🏠 主選單", callback_data="menu"),
         ],
     ])
@@ -252,7 +319,10 @@ async def send_compare(target_msg, user_id: int | None, name_a: str, name_b: str
                 InlineKeyboardButton(f"📊 看 {ca}", callback_data=f"county:{ca}"),
                 InlineKeyboardButton(f"📊 看 {cb}", callback_data=f"county:{cb}"),
             ],
-            [InlineKeyboardButton("🏠 回主選單", callback_data="menu")],
+            [
+                InlineKeyboardButton("⚔️ 再比一組縣市", callback_data="pk_pick1"),
+                InlineKeyboardButton("🏠 回主選單", callback_data="menu"),
+            ],
         ]),
     )
 
@@ -597,11 +667,30 @@ async def fav_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def compare_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await _check_maintenance(update.message, update.effective_user.id):
         return
-    if len(context.args) < 2:
+    if not context.args:
         await update.message.reply_text(
-            "⚔️ 用法：<code>/compare 縣市1 縣市2</code>（例：<code>/compare 台北 台中</code>）\n"
-            "也可以直接打：<code>台北 vs 台中</code>",
+            "⚔️ <b>雙城空品 PK（步驟 1/2）</b>\n請選擇 <b>第 1 個縣市</b> 所在區域，或直接點熱門對戰：",
             parse_mode=ParseMode.HTML,
+            reply_markup=pk_step1_inline(),
+        )
+        return
+    if len(context.args) == 1:
+        try:
+            sites, _ = await asyncio.to_thread(query_with_all, context.args[0])
+        except requests.RequestException:
+            await update.message.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
+            return
+        if not sites:
+            await update.message.reply_text(
+                "❓ 找不到這個縣市，請直接點下方選單選擇第 1 個縣市：",
+                reply_markup=pk_step1_inline(),
+            )
+            return
+        city1 = sites[0]["county"]
+        await update.message.reply_text(
+            f"⚔️ <b>雙城空品 PK（步驟 2/2）</b>\n已選第 1 城：<b>{city1}</b>\n請選擇要對比的 <b>第 2 個縣市</b>：",
+            parse_mode=ParseMode.HTML,
+            reply_markup=pk_step2_inline(city1),
         )
         return
     await send_compare(update.message, update.effective_user.id, context.args[0], context.args[1])
@@ -842,6 +931,35 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_overview(q.message, user_id)
     elif data == "favs":
         await send_favorites(q.message, user_id)
+    elif data == "pk_pick1":
+        await _edit_or_reply(
+            q.message,
+            "⚔️ <b>雙城空品 PK（步驟 1/2）</b>\n請選擇 <b>第 1 個縣市</b> 所在區域，或直接點熱門對戰：",
+            pk_step1_inline(),
+        )
+    elif data.startswith("pk_r1:"):
+        rkey = data.split(":", 1)[1]
+        rname, _ = REGIONS[rkey]
+        await _edit_or_reply(
+            q.message,
+            f"⚔️ <b>雙城空品 PK（步驟 1/2）</b>\n📌 <b>{rname}</b> — 請點選第 1 個縣市：",
+            pk_region1_inline(rkey),
+        )
+    elif data.startswith("pk_pick2:"):
+        city1 = data.split(":", 1)[1]
+        await _edit_or_reply(
+            q.message,
+            f"⚔️ <b>雙城空品 PK（步驟 2/2）</b>\n已選第 1 城：<b>{city1}</b>\n請選擇要對比的 <b>第 2 個縣市</b>（快選熱門或選區域）：",
+            pk_step2_inline(city1),
+        )
+    elif data.startswith("pk_r2:"):
+        city1, rkey = data.split(":", 1)[1].split("|", 1)
+        rname, _ = REGIONS[rkey]
+        await _edit_or_reply(
+            q.message,
+            f"⚔️ <b>雙城空品 PK（步驟 2/2）</b>\n已選第 1 城：<b>{city1}</b>\n📌 <b>{rname}</b> — 請點選第 2 個縣市：",
+            pk_region2_inline(city1, rkey),
+        )
     elif data.startswith("pk:"):
         a, b = data.split(":", 1)[1].split("|", 1)
         await send_compare(q.message, user_id, a, b)

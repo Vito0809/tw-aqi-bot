@@ -45,6 +45,8 @@ tw-aqi-bot/
    - 登入 [Render](https://render.com/) 後點選 **New → Web Service**（注意：Background Worker 為付費方案，只有 **Web Service** 提供 Free 方案）。
    - 連結此 GitHub 倉庫，Runtime 選擇 **Docker**（會自動使用專案內的 `Dockerfile` 並安裝 `fonts-noto-cjk`，避免雲端畫圖中文變方塊），Instance Type 選 **Free（$0/month）**。
    - **信用卡驗證說明**：Render 新帳號在啟用免費方案時會要求填寫信用卡號作為防濫用驗證，銀行端可能會出現一筆約 1 美元的「暫時預授權／圈存」，確認卡片有效後系統不會真的請款，數個工作天後會自動解除並退回額度；驗證完若擔心盜刷也可以直接關閉卡片的海外交易功能，不影響免費方案運作。
+
+     <img src="assets/render_preauth.png" width="300" alt="Render 1 美元預授權驗證紀錄（已遮蔽敏感資訊）">
 2. **設定環境變數**
    - 在 Render 的 **Environment Variables** 新增 `MOENV_API_KEY` 與 `TELEGRAM_TOKEN`。
    - 若要啟用管理員指令，部署後先傳 `/myid` 給機器人查出自己的數字 ID，再新增 `ADMIN_USER_ID`（需要多位管理員可直接新增 `ADMIN_USER_ID_2`、`ADMIN_USER_ID_3`…）。

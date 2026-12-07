@@ -20,6 +20,7 @@ usage_stats.json
 *.tmp
 *.csv
 *.png
+!assets/*.png
 
 # OS & Editors
 .DS_Store

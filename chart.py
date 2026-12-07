@@ -374,3 +374,71 @@ def make_stats_chart(summary: dict) -> io.BytesIO:
     buf.seek(0)
     return buf
 
+
+def make_trend_chart(trend: list[dict], summary: dict) -> io.BytesIO:
+    """深色科技風近 7 日使用趨勢圖（柱狀：每日查詢次數；折線：每日活躍人數）。"""
+    dates = [r["date"] for r in trend]
+    queries = [r["queries"] for r in trend]
+    users = [r["users"] for r in trend]
+    x = np.arange(len(dates))
+
+    fig, ax1 = plt.subplots(figsize=(8.4, 5.2), dpi=160, facecolor=BG)
+    _style_ax(ax1)
+
+    bars = ax1.bar(x, queries, width=0.52, color="#6366f1", alpha=0.85, label="每日查詢次數")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(dates, color=TEXT, fontsize=9.5)
+    ax1.set_ylabel("查詢次數", color="#a5b4fc")
+    ymax1 = max(queries, default=1) * 1.28 + 2
+    ax1.set_ylim(0, ymax1)
+    for bar, v in zip(bars, queries):
+        if v > 0:
+            ax1.text(
+                bar.get_x() + bar.get_width() / 2,
+                v + ymax1 * 0.02,
+                f"{v:,}",
+                ha="center", va="bottom", fontsize=8.8, color="#c7d2fe", fontweight="bold",
+            )
+
+    ax2 = ax1.twinx()
+    ax2.set_facecolor("none")
+    ax2.tick_params(colors="#38bdf8", labelsize=9.2)
+    ax2.yaxis.label.set_color("#38bdf8")
+    for spine in ["top", "left", "bottom"]:
+        ax2.spines[spine].set_visible(False)
+    ax2.spines["right"].set_color(GRID)
+
+    ax2.plot(x, users, color="#38bdf8", marker="o", linewidth=2.4, markersize=6.5, label="每日活躍人數")
+    ymax2 = max(users, default=1) * 1.35 + 2
+    ax2.set_ylim(0, ymax2)
+    ax2.set_ylabel("活躍人數", color="#38bdf8")
+    for xi, u in zip(x, users):
+        if u > 0:
+            ax2.text(
+                xi, u + ymax2 * 0.035, f"{u:,}人",
+                ha="center", va="bottom", fontsize=8.6, color="#38bdf8", fontweight="bold",
+            )
+
+    h1, l1 = ax1.get_legend_handles_labels()
+    h2, l2 = ax2.get_legend_handles_labels()
+    leg = ax1.legend(h1 + h2, l1 + l2, loc="upper left", facecolor=BG, edgecolor=GRID, fontsize=9)
+    for t in leg.get_texts():
+        t.set_color(TEXT)
+
+    total_7d_q = sum(queries)
+    fig.suptitle(f"近 {len(trend)} 日使用趨勢（臺灣時間 UTC+8）", fontsize=14, fontweight="bold", color=TEXT, y=0.955)
+    fig.text(
+        0.5, 0.895,
+        f"近 {len(trend)} 日總查詢：{total_7d_q:,} 次　｜　累積不重複用戶：{summary.get('total_users', 0):,} 人",
+        ha="center", fontsize=9.3, color=MUTED,
+    )
+    fig.text(0.97, 0.018, "管理員專用｜@tw_aqi_helper_bot", ha="right", fontsize=8, color=MUTED)
+    fig.subplots_adjust(left=0.10, right=0.89, top=0.84, bottom=0.12)
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=BG)
+    plt.close(fig)
+    buf.seek(0)
+    return buf
+
+

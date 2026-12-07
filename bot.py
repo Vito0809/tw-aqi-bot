@@ -1,10 +1,15 @@
 """Telegram 旗艦版空品監測機器人（非同步防阻塞、逾時降級容錯、互動選單、GPS 定位、情境評分、雙城 PK）"""
 import asyncio
+from datetime import datetime
+import html
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
 import logging
 import os
+import platform
 import re
 import threading
+import time
 
 import requests
 from dotenv import load_dotenv
@@ -29,6 +34,7 @@ from telegram.ext import (
 
 from aqi_api import (
     REGIONS,
+    clear_cache,
     fetch_all,
     find_nearest_stations,
     format_compare_html,
@@ -39,6 +45,7 @@ from aqi_api import (
     format_overview_html,
     format_rank_html,
     format_scenario_html,
+    get_cache_info,
     is_using_stale_cache,
     query_with_all,
 )
@@ -48,8 +55,20 @@ from chart import (
     make_overview_chart,
     make_ranking_chart,
     make_stats_chart,
+    make_trend_chart,
 )
-from stats import format_stats_html, get_stats_summary, is_admin, record_query
+from stats import (
+    TW_TZ,
+    export_stats_csv,
+    format_stats_html,
+    get_all_user_ids,
+    get_daily_trend,
+    get_data_dir,
+    get_stats_summary,
+    is_admin,
+    record_query,
+    reset_stats,
+)
 from storage import get_favorites, toggle_favorite
 
 load_dotenv()
@@ -57,6 +76,36 @@ TOKEN = os.getenv("TELEGRAM_TOKEN_V2") or os.getenv("TELEGRAM_TOKEN")
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+BOT_START_MONOTONIC = time.monotonic()
+BOT_START_TW = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
+_maintenance_enabled = False
+_maintenance_msg = "🔧 系統例行維護中，請稍後再試！"
+_pending_broadcasts: dict[int, str] = {}
+
+
+def _format_uptime(seconds: float) -> str:
+    total = max(0, int(seconds))
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, secs = divmod(rem, 60)
+    parts = []
+    if days:
+        parts.append(f"{days} 天")
+    if hours or days:
+        parts.append(f"{hours} 時")
+    if mins or hours or days:
+        parts.append(f"{mins} 分")
+    parts.append(f"{secs} 秒")
+    return " ".join(parts)
+
+
+async def _check_maintenance(target_msg, user_id: int | None) -> bool:
+    """若維護模式開啟且非管理員，回覆維護公告並回傳 True。"""
+    if _maintenance_enabled and not is_admin(user_id):
+        await target_msg.reply_text(_maintenance_msg)
+        return True
+    return False
 
 
 def _track_query(user_id: int | None, county: str | None = None, counties: list[str] | None = None) -> None:
@@ -280,6 +329,51 @@ async def send_favorites(target_msg, user_id: int):
     )
 
 
+def admin_panel_inline() -> InlineKeyboardMarkup:
+    maint_label = "🟢 關閉維護模式" if _maintenance_enabled else "🔧 開啟維護模式"
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("📊 使用統計", callback_data="admin:stats"),
+            InlineKeyboardButton("📅 近 7 日趨勢", callback_data="admin:trend"),
+        ],
+        [
+            InlineKeyboardButton("🩺 系統健康狀態", callback_data="admin:health"),
+            InlineKeyboardButton("🧪 API 延遲測速", callback_data="admin:ping_api"),
+        ],
+        [
+            InlineKeyboardButton("🔄 刷新 API 快取", callback_data="admin:refresh_cache"),
+            InlineKeyboardButton("📤 匯出統計 CSV", callback_data="admin:export_stats"),
+        ],
+        [
+            InlineKeyboardButton(maint_label, callback_data="admin:maint_toggle"),
+            InlineKeyboardButton("🧹 重置統計", callback_data="admin:reset_confirm"),
+        ],
+    ])
+
+
+async def send_admin_panel(target_msg):
+    maint_status = "🔴 維護中" if _maintenance_enabled else "🟢 正常服務中"
+    text = (
+        "🛠️ <b>管理員總控面板</b>\n"
+        f"狀態：{maint_status}　｜　運行時間：<code>{_format_uptime(time.monotonic() - BOT_START_MONOTONIC)}</code>\n"
+        "<blockquote>"
+        "• /admin — 開啟此管理員總控面板\n"
+        "• /stats — 使用統計儀表板＋熱門縣市 Top 5 圖\n"
+        "• /trend — 近 7 日查詢量與活躍人數趨勢圖\n"
+        "• /health — 系統健康、快取與儲存路徑診斷\n"
+        "• /refresh_cache — 強制清空並刷新環境部 API 快取\n"
+        "• /ping_api — 實測環境部 API 延遲與可用性\n"
+        "• /export_stats — 匯出完整統計報表 CSV 檔\n"
+        "• /broadcast <code>公告內容</code> — 全體用戶推播（含預覽確認）\n"
+        "• /maintenance <code>on|off [公告]</code> — 切換維護模式\n"
+        "• /reset_stats — 清空全部統計資料（含二次確認）\n"
+        "• /myid — 查詢 Telegram user_id"
+        "</blockquote>"
+        "👇 也可直接點下方按鈕快速執行："
+    )
+    await target_msg.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=admin_panel_inline())
+
+
 async def send_stats(target_msg):
     await target_msg.chat.send_action(ChatAction.UPLOAD_PHOTO)
     summary = await asyncio.to_thread(get_stats_summary)
@@ -289,7 +383,158 @@ async def send_stats(target_msg):
         buf,
         format_stats_html(summary),
         reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔄 重新整理統計", callback_data="admin:stats")],
+            [
+                InlineKeyboardButton("🔄 重新整理", callback_data="admin:stats"),
+                InlineKeyboardButton("📅 近 7 日趨勢", callback_data="admin:trend"),
+            ],
+            [
+                InlineKeyboardButton("📤 匯出 CSV", callback_data="admin:export_stats"),
+                InlineKeyboardButton("🛠️ 管理員面板", callback_data="admin:panel"),
+            ],
+        ]),
+    )
+
+
+async def send_trend(target_msg):
+    await target_msg.chat.send_action(ChatAction.UPLOAD_PHOTO)
+    summary = await asyncio.to_thread(get_stats_summary)
+    trend = await asyncio.to_thread(get_daily_trend, 7)
+    buf = await asyncio.to_thread(make_trend_chart, trend, summary)
+    lines = "\n".join(
+        f"• <code>{r['full_date']}</code>：<b>{r['queries']:,}</b> 次查詢 / <b>{r['users']:,}</b> 人活躍"
+        for r in trend
+    )
+    caption = (
+        "📅 <b>近 7 日使用趨勢（臺灣時間 UTC+8）</b>\n"
+        f"<blockquote>{lines}</blockquote>"
+    )
+    await _reply_photo_safe(
+        target_msg,
+        buf,
+        caption,
+        reply_markup=InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("📊 回到總覽統計", callback_data="admin:stats"),
+                InlineKeyboardButton("📤 匯出 CSV", callback_data="admin:export_stats"),
+            ],
+            [InlineKeyboardButton("🛠️ 管理員面板", callback_data="admin:panel")],
+        ]),
+    )
+
+
+async def send_health(target_msg):
+    cache = get_cache_info()
+    data_dir = get_data_dir()
+    writable = os.access(data_dir if data_dir.exists() else data_dir.parent, os.W_OK)
+    uptime = _format_uptime(time.monotonic() - BOT_START_MONOTONIC)
+    age_txt = f"{cache['age_sec']} 秒前" if cache["age_sec"] is not None else "尚未載入"
+    stale_txt = "⚠️ 過期快取降級中" if cache["stale"] else "✅ 正常"
+    maint_txt = f"🔴 維護中（{html.escape(_maintenance_msg)}）" if _maintenance_enabled else "🟢 正常服務"
+    env_moenv = "✅" if os.getenv("MOENV_API_KEY") else "❌"
+    env_tg = "✅" if TOKEN else "❌"
+    env_admin = "✅" if os.getenv("ADMIN_USER_ID") else "❌"
+    env_data_dir = f"<code>{html.escape(str(data_dir))}</code>"
+
+    text = (
+        "🩺 <b>系統健康狀態診斷</b>\n"
+        "<blockquote>"
+        f"• 服務狀態：{maint_txt}\n"
+        f"• 啟動時間（UTC+8）：<code>{BOT_START_TW}</code>\n"
+        f"• 持續運行：<b>{uptime}</b>\n"
+        f"• Python 版本：<code>{platform.python_version()}</code>"
+        "</blockquote>\n"
+        "📡 <b>環境部 API 快取狀態</b>\n"
+        "<blockquote>"
+        f"• 快取狀態：{stale_txt}\n"
+        f"• 測站數量：<b>{cache['station_count']}</b> 站\n"
+        f"• 上次拉取：{age_txt}（TTL {cache['ttl_sec']} 秒）\n"
+        f"• 資料發布時間：<code>{html.escape(cache['publishtime'] or '無')}</code>"
+        "</blockquote>\n"
+        "💾 <b>環境與儲存檢查</b>\n"
+        "<blockquote>"
+        f"• 環境變數：MOENV {env_moenv} ｜ TG {env_tg} ｜ ADMIN {env_admin}\n"
+        f"• 資料目錄：{env_data_dir}（{'✅ 可寫入' if writable else '❌ 不可寫入'}）"
+        "</blockquote>"
+    )
+    await target_msg.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=admin_panel_inline())
+
+
+async def send_refresh_cache(target_msg):
+    await target_msg.chat.send_action(ChatAction.TYPING)
+    t0 = time.monotonic()
+    clear_cache()
+    try:
+        sites = await asyncio.to_thread(fetch_all, True)
+    except Exception as exc:
+        await target_msg.reply_text(
+            f"❌ <b>刷新環境部 API 快取失敗</b>\n<code>{html.escape(str(exc))}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    ms = int((time.monotonic() - t0) * 1000)
+    pub = sites[0].get("publishtime", "") if sites else ""
+    await target_msg.reply_text(
+        f"✅ <b>環境部 API 快取已強制刷新</b>\n"
+        f"<blockquote>"
+        f"• 抓取筆數：<b>{len(sites)}</b> 座測站\n"
+        f"• 耗時：<b>{ms} ms</b>\n"
+        f"• 最新發布時間：<code>{html.escape(pub or '未知')}</code>"
+        f"</blockquote>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=admin_panel_inline(),
+    )
+
+
+async def send_ping_api(target_msg):
+    await target_msg.chat.send_action(ChatAction.TYPING)
+    t0 = time.monotonic()
+    try:
+        sites = await asyncio.to_thread(fetch_all, True)
+    except Exception as exc:
+        ms = int((time.monotonic() - t0) * 1000)
+        await target_msg.reply_text(
+            f"❌ <b>環境部 API 測速失敗（{ms} ms）</b>\n<code>{html.escape(str(exc))}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    ms = int((time.monotonic() - t0) * 1000)
+    valid_cnt = sum(1 for s in sites if s.get("aqi") is not None)
+    grade = "🟢 極快" if ms < 800 else ("🟡 正常" if ms < 2500 else "🟠 偏慢")
+    await target_msg.reply_text(
+        f"🧪 <b>環境部 API 即時測速報告</b>\n"
+        f"<blockquote>"
+        f"• 回應延遲：<b>{ms} ms</b>（{grade}）\n"
+        f"• 總測站數：<b>{len(sites)}</b> 站（有效 AQI：<b>{valid_cnt}</b> 站）\n"
+        f"• 最新發布時間：<code>{html.escape((sites[0].get('publishtime') or '') if sites else '無')}</code>"
+        f"</blockquote>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=admin_panel_inline(),
+    )
+
+
+async def send_export_stats(target_msg):
+    await target_msg.chat.send_action(ChatAction.UPLOAD_DOCUMENT)
+    filename, csv_bytes = await asyncio.to_thread(export_stats_csv)
+    doc = io.BytesIO(csv_bytes)
+    doc.name = filename
+    await target_msg.reply_document(
+        document=doc,
+        filename=filename,
+        caption="📤 <b>匿名使用統計 CSV 報表</b>（UTF-8 BOM，Excel 開啟不亂碼）",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def send_reset_stats_confirm(target_msg):
+    await target_msg.reply_text(
+        "⚠️ <b>確定要清空全部使用統計資料嗎？</b>\n"
+        "此操作會將累積人數、查詢次數、每日趨勢與縣市排行歸零，且無法復原。",
+        parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("⚠️ 確認清空", callback_data="admin:reset_do"),
+                InlineKeyboardButton("❌ 取消", callback_data="admin:reset_cancel"),
+            ]
         ]),
     )
 
@@ -327,18 +572,26 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def rank_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await _check_maintenance(update.message, update.effective_user.id):
+        return
     await send_rank(update.message, update.effective_user.id)
 
 
 async def overview_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await _check_maintenance(update.message, update.effective_user.id):
+        return
     await send_overview(update.message, update.effective_user.id)
 
 
 async def fav_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await _check_maintenance(update.message, update.effective_user.id):
+        return
     await send_favorites(update.message, update.effective_user.id)
 
 
 async def compare_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await _check_maintenance(update.message, update.effective_user.id):
+        return
     if len(context.args) < 2:
         await update.message.reply_text(
             "⚔️ 用法：<code>/compare 縣市1 縣市2</code>（例：<code>/compare 台北 台中</code>）\n"
@@ -353,19 +606,134 @@ async def myid_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     await update.message.reply_text(
         f"🆔 你的 Telegram <code>user_id</code>：<code>{user_id}</code>\n"
-        f"💡 若要啟用管理員統計功能，請將此數字填入雲端平台的環境變數 <code>ADMIN_USER_ID</code>。",
+        f"💡 若要啟用管理員功能，請將此數字填入雲端平台的環境變數 <code>ADMIN_USER_ID</code>。",
         parse_mode=ParseMode.HTML,
     )
 
 
-async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def _require_admin(update: Update) -> bool:
     if not is_admin(update.effective_user.id):
         await update.message.reply_text("⛔ 此指令僅限管理員使用。")
+        return False
+    return True
+
+
+async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await send_admin_panel(update.message)
+
+
+async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
         return
     await send_stats(update.message)
 
 
+async def trend_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await send_trend(update.message)
+
+
+async def health_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await send_health(update.message)
+
+
+async def refresh_cache_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await send_refresh_cache(update.message)
+
+
+async def ping_api_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await send_ping_api(update.message)
+
+
+async def export_stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await send_export_stats(update.message)
+
+
+async def reset_stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await send_reset_stats_confirm(update.message)
+
+
+async def maintenance_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global _maintenance_enabled, _maintenance_msg
+    if not await _require_admin(update):
+        return
+    if not context.args:
+        status = "🔴 維護中" if _maintenance_enabled else "🟢 正常服務中"
+        await update.message.reply_text(
+            f"🔧 目前狀態：{status}\n"
+            f"公告內容：{html.escape(_maintenance_msg)}\n\n"
+            f"用法：\n"
+            f"• <code>/maintenance on</code>（或 <code>/maintenance on 自訂公告文字</code>）\n"
+            f"• <code>/maintenance off</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    action = context.args[0].lower()
+    if action in ("on", "1", "true", "開", "開啟"):
+        _maintenance_enabled = True
+        if len(context.args) > 1:
+            _maintenance_msg = " ".join(context.args[1:])
+        await update.message.reply_text(
+            f"🔴 <b>已開啟維護模式</b>（管理員本人不受影響）\n"
+            f"一般使用者將看到：{html.escape(_maintenance_msg)}",
+            parse_mode=ParseMode.HTML,
+        )
+    elif action in ("off", "0", "false", "關", "關閉"):
+        _maintenance_enabled = False
+        await update.message.reply_text("🟢 <b>已關閉維護模式</b>，恢復正常服務！", parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(
+            "❓ 請輸入 <code>/maintenance on [公告]</code> 或 <code>/maintenance off</code>",
+            parse_mode=ParseMode.HTML,
+        )
+
+
+async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    raw_text = update.message.text or ""
+    parts = raw_text.split(None, 1)
+    if len(parts) < 2 or not parts[1].strip():
+        await update.message.reply_text(
+            "📢 用法：<code>/broadcast 公告內容</code>\n"
+            "系統會先顯示預覽與目標人數，確認後才會正式發送。",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    msg_body = parts[1].strip()
+    user_ids = await asyncio.to_thread(get_all_user_ids)
+    _pending_broadcasts[update.effective_user.id] = msg_body
+    await update.message.reply_text(
+        f"📢 <b>公告推播預覽</b>\n"
+        f"目標人數：<b>{len(user_ids):,}</b> 人\n"
+        f"<blockquote>📢 <b>系統公告</b>\n\n{html.escape(msg_body)}</blockquote>\n"
+        f"請確認是否立即發送：",
+        parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("✅ 確認發送", callback_data="admin:bc_confirm"),
+                InlineKeyboardButton("❌ 取消", callback_data="admin:bc_cancel"),
+            ]
+        ]),
+    )
+
+
 async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await _check_maintenance(update.message, update.effective_user.id):
+        return
     await update.message.chat.send_action(ChatAction.UPLOAD_PHOTO)
     loc = update.message.location
     try:
@@ -384,9 +752,70 @@ async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global _maintenance_enabled
     q = update.callback_query
     user_id = q.from_user.id
     data = q.data
+
+    if data.startswith("admin:"):
+        if not is_admin(user_id):
+            await q.answer("⛔ 僅限管理員使用", show_alert=True)
+            return
+        await q.answer()
+        action = data.split(":", 1)[1]
+        if action == "panel":
+            await send_admin_panel(q.message)
+        elif action == "stats":
+            await send_stats(q.message)
+        elif action == "trend":
+            await send_trend(q.message)
+        elif action == "health":
+            await send_health(q.message)
+        elif action == "refresh_cache":
+            await send_refresh_cache(q.message)
+        elif action == "ping_api":
+            await send_ping_api(q.message)
+        elif action == "export_stats":
+            await send_export_stats(q.message)
+        elif action == "maint_toggle":
+            _maintenance_enabled = not _maintenance_enabled
+            state_txt = "🔴 已開啟維護模式（管理員不受限）" if _maintenance_enabled else "🟢 已關閉維護模式"
+            await q.message.reply_text(f"<b>{state_txt}</b>", parse_mode=ParseMode.HTML, reply_markup=admin_panel_inline())
+        elif action == "reset_confirm":
+            await send_reset_stats_confirm(q.message)
+        elif action == "reset_do":
+            ok = await asyncio.to_thread(reset_stats)
+            msg = "✅ 已清空全部使用統計資料。" if ok else "⚠️ 已清空記憶體統計（磁碟寫入失敗）。"
+            await q.message.reply_text(msg, reply_markup=admin_panel_inline())
+        elif action == "reset_cancel":
+            await q.message.reply_text("已取消重置統計。")
+        elif action == "bc_cancel":
+            _pending_broadcasts.pop(user_id, None)
+            await q.message.reply_text("已取消公告推播。")
+        elif action == "bc_confirm":
+            msg_body = _pending_broadcasts.pop(user_id, None)
+            if not msg_body:
+                await q.message.reply_text("⚠️ 找不到待發送的公告，請重新輸入 <code>/broadcast 內容</code>。", parse_mode=ParseMode.HTML)
+                return
+            user_ids = await asyncio.to_thread(get_all_user_ids)
+            sent, failed = 0, 0
+            payload = f"📢 <b>系統公告</b>\n\n{html.escape(msg_body)}"
+            for uid in user_ids:
+                try:
+                    await context.bot.send_message(chat_id=uid, text=payload, parse_mode=ParseMode.HTML)
+                    sent += 1
+                except Exception:
+                    failed += 1
+                await asyncio.sleep(0.05)
+            await q.message.reply_text(
+                f"📢 <b>公告推播完成</b>\n✅ 成功：<b>{sent:,}</b> 人　｜　❌ 失敗／封鎖：<b>{failed:,}</b> 人",
+                parse_mode=ParseMode.HTML,
+            )
+        return
+
+    if _maintenance_enabled and not is_admin(user_id):
+        await q.answer(_maintenance_msg, show_alert=True)
+        return
 
     if data.startswith("fav:"):
         county = data.split(":", 1)[1]
@@ -396,14 +825,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_reply_markup(reply_markup=county_action_buttons(county, user_id))
         except Exception:
             pass
-        return
-
-    if data == "admin:stats":
-        if not is_admin(user_id):
-            await q.answer("⛔ 僅限管理員使用", show_alert=True)
-            return
-        await q.answer()
-        await send_stats(q.message)
         return
 
     await q.answer()
@@ -461,6 +882,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     user_id = update.effective_user.id
+    if await _check_maintenance(update.message, user_id):
+        return
     if "紅黑榜" in text:
         await send_rank(update.message, user_id)
         return
@@ -546,8 +969,18 @@ def main():
     app.add_handler(CommandHandler("overview", overview_cmd))
     app.add_handler(CommandHandler("fav", fav_cmd))
     app.add_handler(CommandHandler("compare", compare_cmd))
-    app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("myid", myid_cmd))
+    # 管理員專屬指令（皆受 ADMIN_USER_ID 權限保護）
+    app.add_handler(CommandHandler("admin", admin_cmd))
+    app.add_handler(CommandHandler("stats", stats_cmd))
+    app.add_handler(CommandHandler("trend", trend_cmd))
+    app.add_handler(CommandHandler("health", health_cmd))
+    app.add_handler(CommandHandler("refresh_cache", refresh_cache_cmd))
+    app.add_handler(CommandHandler("ping_api", ping_api_cmd))
+    app.add_handler(CommandHandler("export_stats", export_stats_cmd))
+    app.add_handler(CommandHandler("broadcast", broadcast_cmd))
+    app.add_handler(CommandHandler("maintenance", maintenance_cmd))
+    app.add_handler(CommandHandler("reset_stats", reset_stats_cmd))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.LOCATION, handle_location))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))

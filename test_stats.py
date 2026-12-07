@@ -141,6 +141,50 @@ class TestUsageStats(unittest.TestCase):
         self.assertTrue(data.startswith(b"\x89PNG"))
         self.assertGreater(len(data), 5000)
 
+    def test_daily_trend_and_export_and_reset(self):
+        day1 = datetime(2026, 12, 5, 12, 0, tzinfo=stats.TW_TZ)
+        day3 = datetime(2026, 12, 7, 12, 0, tzinfo=stats.TW_TZ)
+        stats.record_query(701, county="臺北市", now=day1)
+        stats.record_query(702, county="臺中市", now=day3)
+        stats.record_query(701, county="臺中市", now=day3)
+
+        self.assertEqual(sorted(stats.get_all_user_ids()), [701, 702])
+
+        trend = stats.get_daily_trend(days=7, now=day3)
+        self.assertEqual(len(trend), 7)
+        self.assertEqual(trend[-1]["full_date"], "2026-12-07")
+        self.assertEqual(trend[-1]["queries"], 2)
+        self.assertEqual(trend[-1]["users"], 2)
+        self.assertEqual(trend[-3]["full_date"], "2026-12-05")
+        self.assertEqual(trend[-3]["queries"], 1)
+
+        fname, csv_bytes = stats.export_stats_csv(now=day3)
+        self.assertEqual(fname, "tw_aqi_stats_20261207.csv")
+        self.assertTrue(csv_bytes.startswith(b"\xef\xbb\xbf"))  # UTF-8 BOM
+        csv_text = csv_bytes.decode("utf-8-sig")
+        self.assertIn("臺中市", csv_text)
+        self.assertIn("2026-12-07", csv_text)
+
+        self.assertTrue(stats.reset_stats())
+        summary_after = stats.get_stats_summary(now=day3)
+        self.assertEqual(summary_after["total_users"], 0)
+        self.assertEqual(summary_after["total_queries"], 0)
+        self.assertEqual(summary_after["top_counties"], [])
+
+    def test_make_trend_chart(self):
+        try:
+            from chart import make_trend_chart
+        except ImportError:
+            self.skipTest("matplotlib 未安裝於目前測試環境")
+
+        day = datetime(2026, 12, 7, 12, 0, tzinfo=stats.TW_TZ)
+        stats.record_query(801, county="高雄市", now=day)
+        trend = stats.get_daily_trend(days=7, now=day)
+        buf = make_trend_chart(trend, stats.get_stats_summary(now=day))
+        data = buf.read()
+        self.assertTrue(data.startswith(b"\x89PNG"))
+        self.assertGreater(len(data), 5000)
+
 
 if __name__ == "__main__":
     unittest.main()

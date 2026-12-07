@@ -62,6 +62,29 @@ def is_using_stale_cache() -> bool:
     return bool(_CACHE.get("stale"))
 
 
+def get_cache_info() -> dict:
+    """回傳目前環境部 API 快取狀態（供管理員 /health 診斷用）。"""
+    data = _CACHE.get("data") or []
+    ts = _CACHE.get("ts") or 0.0
+    age = round(time.time() - ts, 1) if ts > 0 else None
+    pubtime = data[0].get("publishtime", "") if data else ""
+    return {
+        "has_data": bool(data),
+        "station_count": len(data),
+        "age_sec": age,
+        "ttl_sec": CACHE_TTL,
+        "stale": bool(_CACHE.get("stale")),
+        "publishtime": pubtime,
+    }
+
+
+def clear_cache() -> None:
+    """清空記憶體中的環境部 API 快取。"""
+    _CACHE["ts"] = 0.0
+    _CACHE["data"] = []
+    _CACHE["stale"] = False
+
+
 def fetch_all(force: bool = False) -> list[dict]:
     """取得全臺所有官方測站資料（60 秒快取＋逾時自動重試＋過期快取降級保護）。"""
     now = time.time()

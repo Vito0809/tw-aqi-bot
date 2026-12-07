@@ -1,5 +1,7 @@
 """匿名使用統計模組（僅紀錄 user_id 與查詢行為，不存個資與對話內容）"""
+import csv
 from datetime import datetime, timedelta, timezone
+import io
 import json
 import logging
 import os
@@ -226,3 +228,80 @@ def format_stats_html(summary: dict) -> str:
         f"<blockquote>{top_lines}</blockquote>\n"
         f"🔒 <i>僅紀錄匿名 user_id 與查詢行為，不存個資與對話內容</i>"
     )
+
+
+def get_all_user_ids() -> list[int]:
+    """回傳所有曾互動過的匿名 user_id 清單（供管理員 /broadcast 推播用）。"""
+    path = get_stats_path()
+    with _lock:
+        state = _load_locked(path)
+        result: list[int] = []
+        for u in state["users"]:
+            if str(u).isdigit():
+                result.append(int(u))
+        return result
+
+
+def get_daily_trend(days: int = 7, now: datetime | None = None) -> list[dict]:
+    """取得近 N 日（臺灣時間 UTC+8）每日查詢量與活躍人數趨勢。"""
+    dt = now if now is not None else datetime.now(TW_TZ)
+    dt = dt.replace(tzinfo=TW_TZ) if dt.tzinfo is None else dt.astimezone(TW_TZ)
+    path = get_stats_path()
+    with _lock:
+        state = _load_locked(path)
+        daily = state["daily"]
+        rows: list[dict] = []
+        for offset in range(days - 1, -1, -1):
+            d = dt - timedelta(days=offset)
+            key = d.strftime("%Y-%m-%d")
+            bucket = daily.get(key, {"queries": 0, "users": []})
+            rows.append({
+                "date": d.strftime("%m/%d"),
+                "full_date": key,
+                "queries": int(bucket.get("queries", 0)),
+                "users": len(bucket.get("users", [])),
+            })
+        return rows
+
+
+def export_stats_csv(now: datetime | None = None) -> tuple[str, bytes]:
+    """匯出 UTF-8-BOM CSV 統計報表（Excel 直接開啟不亂碼），回傳 (檔名, bytes)。"""
+    summary = get_stats_summary(now=now, top_n=100)
+    trend = get_daily_trend(days=MAX_DAILY_DAYS, now=now)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+
+    writer.writerow(["=== 總覽摘要（臺灣時間 UTC+8） ==="])
+    writer.writerow(["項目", "數值"])
+    writer.writerow(["統計日期", summary["date_tw"]])
+    writer.writerow(["累積不重複人數", summary["total_users"]])
+    writer.writerow(["今日活躍人數", summary["today_users"]])
+    writer.writerow(["累積總查詢次數", summary["total_queries"]])
+    writer.writerow(["今日查詢次數", summary["today_queries"]])
+    writer.writerow([])
+
+    writer.writerow(["=== 各縣市查詢次數排行 ==="])
+    writer.writerow(["名次", "縣市", "查詢次數"])
+    for idx, (county, count) in enumerate(summary["top_counties"], start=1):
+        writer.writerow([idx, county, count])
+    writer.writerow([])
+
+    writer.writerow([f"=== 近 {MAX_DAILY_DAYS} 日每日趨勢 ==="])
+    writer.writerow(["日期 (UTC+8)", "查詢次數", "活躍人數"])
+    for row in trend:
+        writer.writerow([row["full_date"], row["queries"], row["users"]])
+
+    filename = f"tw_aqi_stats_{summary['date_tw'].replace('-', '')}.csv"
+    return filename, buf.getvalue().encode("utf-8-sig")
+
+
+def reset_stats() -> bool:
+    """清空全部匿名使用統計資料並寫回磁碟。"""
+    global _state, _loaded_path
+    path = get_stats_path()
+    with _lock:
+        _state = _empty_state()
+        _loaded_path = path
+        snapshot = _empty_state()
+    return _save_safe(path, snapshot)
+

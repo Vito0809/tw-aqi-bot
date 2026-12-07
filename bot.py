@@ -425,6 +425,9 @@ def admin_panel_inline() -> InlineKeyboardMarkup:
             InlineKeyboardButton(maint_label, callback_data="admin:maint_toggle"),
             InlineKeyboardButton("🧹 重置統計", callback_data="admin:reset_confirm"),
         ],
+        [
+            InlineKeyboardButton("🔁 重啟機器人", callback_data="admin:restart_confirm"),
+        ],
     ])
 
 
@@ -444,6 +447,7 @@ async def send_admin_panel(target_msg):
         "• /broadcast <code>公告內容</code> — 全體用戶推播（含預覽確認）\n"
         "• /maintenance <code>on|off [公告]</code> — 切換維護模式\n"
         "• /reset_stats — 清空全部統計資料（含二次確認）\n"
+        "• /restart — 從 Telegram 直接遠端重啟機器人（含確認）\n"
         "• /myid — 查詢 Telegram user_id"
         "</blockquote>"
         "👇 也可直接點下方按鈕快速執行："
@@ -619,6 +623,20 @@ async def send_reset_stats_confirm(target_msg):
     )
 
 
+async def send_restart_confirm(target_msg):
+    await target_msg.reply_text(
+        "🔁 <b>確定要重新啟動機器人嗎？</b>\n"
+        "確認後 Render 會在約 <b>15～30 秒</b>內自動拉起全新容器，期間短暫無法回應。",
+        parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("✅ 確認重啟", callback_data="admin:restart_do"),
+                InlineKeyboardButton("❌ 取消", callback_data="admin:restart_cancel"),
+            ]
+        ]),
+    )
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     welcome = (
         "🌏 <b>臺灣空品專業監測儀表板</b>\n"
@@ -765,6 +783,12 @@ async def reset_stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_reset_stats_confirm(update.message)
 
 
+async def restart_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await send_restart_confirm(update.message)
+
+
 async def maintenance_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global _maintenance_enabled, _maintenance_msg
     if not await _require_admin(update):
@@ -888,6 +912,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text(msg, reply_markup=admin_panel_inline())
         elif action == "reset_cancel":
             await q.message.reply_text("已取消重置統計。")
+        elif action == "restart_confirm":
+            await send_restart_confirm(q.message)
+        elif action == "restart_cancel":
+            await q.message.reply_text("已取消重啟。")
+        elif action == "restart_do":
+            await q.message.reply_text(
+                "🔁 <b>正在重啟機器人…</b>\n請稍候約 <b>15～30 秒</b>後傳送 <code>/health</code> 確認恢復上線。",
+                parse_mode=ParseMode.HTML,
+            )
+            async def _delayed_exit():
+                await asyncio.sleep(1.0)
+                logger.warning("管理員透過 Telegram 觸發遠端重啟，即將結束行程讓雲端平台自動重啟。")
+                os._exit(1)
+            asyncio.create_task(_delayed_exit())
         elif action == "bc_cancel":
             _pending_broadcasts.pop(user_id, None)
             await q.message.reply_text("已取消公告推播。")
@@ -1144,6 +1182,7 @@ def _build_application(use_webhook: bool) -> Application:
     app.add_handler(CommandHandler("broadcast", broadcast_cmd))
     app.add_handler(CommandHandler("maintenance", maintenance_cmd))
     app.add_handler(CommandHandler("reset_stats", reset_stats_cmd))
+    app.add_handler(CommandHandler("restart", restart_cmd))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.LOCATION, handle_location))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))

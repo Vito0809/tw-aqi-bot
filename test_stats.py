@@ -104,6 +104,19 @@ class TestUsageStats(unittest.TestCase):
             self.assertTrue(stats.is_admin(789012), raw)
             self.assertFalse(stats.is_admin(111111), raw)
 
+        # 支援多個獨立環境變數 ADMIN_USER_ID、ADMIN_USER_ID_2、ADMIN_USER_ID_3
+        os.environ["ADMIN_USER_ID"] = "123456"
+        os.environ["ADMIN_USER_ID_2"] = "789012"
+        os.environ["ADMIN_USER_ID_3"] = "345678"
+        try:
+            self.assertTrue(stats.is_admin(123456))
+            self.assertTrue(stats.is_admin(789012))
+            self.assertTrue(stats.is_admin(345678))
+            self.assertFalse(stats.is_admin(999999))
+        finally:
+            os.environ.pop("ADMIN_USER_ID_2", None)
+            os.environ.pop("ADMIN_USER_ID_3", None)
+
     def test_write_failure_does_not_raise(self):
         with patch.object(Path, "write_text", side_effect=PermissionError("read-only filesystem")):
             # 寫入失敗不得拋出例外，且記憶體中統計仍正常更新

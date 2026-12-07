@@ -61,6 +61,7 @@ from stats import (
     TW_TZ,
     export_stats_csv,
     format_stats_html,
+    get_admin_ids,
     get_all_user_ids,
     get_daily_trend,
     get_data_dir,
@@ -432,7 +433,8 @@ async def send_health(target_msg):
     maint_txt = f"🔴 維護中（{html.escape(_maintenance_msg)}）" if _maintenance_enabled else "🟢 正常服務"
     env_moenv = "✅" if os.getenv("MOENV_API_KEY") else "❌"
     env_tg = "✅" if TOKEN else "❌"
-    env_admin = "✅" if os.getenv("ADMIN_USER_ID") else "❌"
+    admin_count = len(get_admin_ids())
+    env_admin = f"✅ ({admin_count} 人)" if admin_count else "❌"
     env_data_dir = f"<code>{html.escape(str(data_dir))}</code>"
 
     text = (

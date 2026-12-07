@@ -116,9 +116,12 @@ def reset_cache() -> None:
 
 
 def get_admin_ids() -> set[str]:
-    """解析環境變數 ADMIN_USER_ID（支援半形/全形逗號、空白、分號、頓號等任意分隔符號）。"""
-    raw = os.getenv("ADMIN_USER_ID", "")
-    return set(re.findall(r"\d+", raw))
+    """解析所有以 ADMIN_USER_ID 開頭的環境變數（如 ADMIN_USER_ID、ADMIN_USER_ID_2、ADMIN_USER_ID_3...）。"""
+    ids: set[str] = set()
+    for key, val in os.environ.items():
+        if key == "ADMIN_USER_ID" or key.startswith("ADMIN_USER_ID_"):
+            ids.update(re.findall(r"\d+", val or ""))
+    return ids
 
 
 def is_admin(user_id: int | None) -> bool:

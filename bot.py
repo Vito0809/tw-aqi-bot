@@ -1,0 +1,468 @@
+"""Telegram 旗艦版空品監測機器人（非同步防阻塞、逾時降級容錯、互動選單、GPS 定位、情境評分、雙城 PK）"""
+import asyncio
+import logging
+import os
+import re
+
+import requests
+from dotenv import load_dotenv
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+    Update,
+)
+from telegram.constants import ChatAction, ParseMode
+from telegram.error import NetworkError, TimedOut
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from aqi_api import (
+    REGIONS,
+    fetch_all,
+    find_nearest_stations,
+    format_compare_html,
+    format_county_html,
+    format_detail_html,
+    format_favorites_html,
+    format_nearest_html,
+    format_overview_html,
+    format_rank_html,
+    format_scenario_html,
+    is_using_stale_cache,
+    query_with_all,
+)
+from chart import (
+    make_compare_chart,
+    make_comparison_chart,
+    make_overview_chart,
+    make_ranking_chart,
+)
+from storage import get_favorites, toggle_favorite
+
+load_dotenv()
+TOKEN = os.getenv("TELEGRAM_TOKEN_V2") or os.getenv("TELEGRAM_TOKEN")
+
+logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+def _stale_banner() -> str:
+    return "\n⚠️ <i>環境部即時連線逾時，目前顯示最近暫存資料</i>" if is_using_stale_cache() else ""
+
+
+def main_menu_inline() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🏙️ 北部地區", callback_data="region:north"),
+            InlineKeyboardButton("🌤️ 中部地區", callback_data="region:central"),
+        ],
+        [
+            InlineKeyboardButton("☀️ 南部地區", callback_data="region:south"),
+            InlineKeyboardButton("🌊 東部與離島", callback_data="region:east_island"),
+        ],
+        [
+            InlineKeyboardButton("🗺️ 全臺 22 縣市總覽", callback_data="overview"),
+            InlineKeyboardButton("🏆 全臺紅黑榜", callback_data="rank"),
+        ],
+        [
+            InlineKeyboardButton("⭐ 我的關注縣市", callback_data="favs"),
+            InlineKeyboardButton("⚔️ 雙城 PK 範例", callback_data="pk:臺北市|高雄市"),
+        ],
+    ])
+
+
+def quick_reply_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        [
+            [KeyboardButton("📍 傳送定位找最近測站", request_location=True)],
+            ["臺中市", "臺北市", "⭐ 我的關注", "🏆 紅黑榜"],
+        ],
+        resize_keyboard=True,
+    )
+
+
+def county_action_buttons(county_name: str, user_id: int) -> InlineKeyboardMarkup:
+    is_fav = county_name in get_favorites(user_id)
+    fav_label = "💔 取消關注" if is_fav else "⭐ 加入關注"
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🧭 生活情境評分", callback_data=f"scene:{county_name}"),
+            InlineKeyboardButton("🔬 細部污染物與風場", callback_data=f"detail:{county_name}"),
+        ],
+        [
+            InlineKeyboardButton(fav_label, callback_data=f"fav:{county_name}"),
+            InlineKeyboardButton("🔄 立即更新", callback_data=f"refresh:{county_name}"),
+        ],
+        [
+            InlineKeyboardButton("🗺️ 全臺總覽", callback_data="overview"),
+            InlineKeyboardButton("🏠 主選單", callback_data="menu"),
+        ],
+    ])
+
+
+async def _reply_photo_safe(target_msg, buf, caption: str, reply_markup=None):
+    """圖片上傳若逾時，自動降級為純文字報告，確保使用者一定收到回覆。"""
+    full_caption = caption + _stale_banner()
+    try:
+        if len(full_caption) <= 1020:
+            await target_msg.reply_photo(
+                photo=buf,
+                caption=full_caption,
+                parse_mode=ParseMode.HTML,
+                reply_markup=reply_markup,
+            )
+        else:
+            await target_msg.reply_photo(photo=buf)
+            await target_msg.reply_text(full_caption, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+    except (TimedOut, NetworkError):
+        logger.warning("圖片上傳逾時，降級為純文字回覆")
+        await target_msg.reply_text(
+            full_caption + "\n\n⚠️ <i>圖片上傳逾時，已改以文字報告呈現</i>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=reply_markup,
+        )
+
+
+async def send_county_dashboard(target_msg, user_id: int, query_text: str, force: bool = False):
+    await target_msg.chat.send_action(ChatAction.UPLOAD_PHOTO)
+    try:
+        sites, all_sites = await asyncio.to_thread(query_with_all, query_text, force)
+    except requests.RequestException:
+        await target_msg.reply_text("⚠️ 環境部 API 連線逾時且無暫存資料，請稍後再試。")
+        return
+    if not sites:
+        await target_msg.reply_text(
+            "❓ 查無此縣市或測站。\n"
+            "• 查單區：輸入 <code>臺中</code>、<code>士林</code>\n"
+            "• 雙城 PK：輸入 <code>台北 vs 台中</code>\n"
+            "或直接點下方選單：",
+            parse_mode=ParseMode.HTML,
+            reply_markup=main_menu_inline(),
+        )
+        return
+
+    caption = format_county_html(sites, all_sites)
+    buf = await asyncio.to_thread(make_comparison_chart, sites, all_sites)
+    buttons = county_action_buttons(sites[0]["county"], user_id)
+    await _reply_photo_safe(target_msg, buf, caption, reply_markup=buttons)
+
+
+async def send_compare(target_msg, name_a: str, name_b: str):
+    await target_msg.chat.send_action(ChatAction.UPLOAD_PHOTO)
+    try:
+        sites_a, _ = await asyncio.to_thread(query_with_all, name_a)
+        sites_b, _ = await asyncio.to_thread(query_with_all, name_b)
+    except requests.RequestException:
+        await target_msg.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
+        return
+    if not sites_a or not sites_b:
+        await target_msg.reply_text(
+            "❓ 找不到其中一個縣市，請確認名稱（範例：<code>台北 vs 高雄</code> 或 <code>/compare 臺中 臺北</code>）",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    buf = await asyncio.to_thread(make_compare_chart, sites_a, sites_b)
+    caption = format_compare_html(sites_a, sites_b)
+    ca, cb = sites_a[0]["county"], sites_b[0]["county"]
+    await _reply_photo_safe(
+        target_msg,
+        buf,
+        caption,
+        reply_markup=InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(f"📊 看 {ca}", callback_data=f"county:{ca}"),
+                InlineKeyboardButton(f"📊 看 {cb}", callback_data=f"county:{cb}"),
+            ],
+            [InlineKeyboardButton("🏠 回主選單", callback_data="menu")],
+        ]),
+    )
+
+
+async def send_rank(target_msg):
+    await target_msg.chat.send_action(ChatAction.UPLOAD_PHOTO)
+    try:
+        all_sites = await asyncio.to_thread(fetch_all)
+    except requests.RequestException:
+        await target_msg.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
+        return
+    buf = await asyncio.to_thread(make_ranking_chart, all_sites)
+    await _reply_photo_safe(
+        target_msg,
+        buf,
+        format_rank_html(all_sites),
+        reply_markup=InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("🗺️ 全臺 22 縣市總覽", callback_data="overview"),
+                InlineKeyboardButton("🔄 重新整理", callback_data="rank"),
+            ],
+            [InlineKeyboardButton("🏠 主選單", callback_data="menu")],
+        ]),
+    )
+
+
+async def send_overview(target_msg):
+    await target_msg.chat.send_action(ChatAction.UPLOAD_PHOTO)
+    try:
+        all_sites = await asyncio.to_thread(fetch_all)
+    except requests.RequestException:
+        await target_msg.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
+        return
+    buf = await asyncio.to_thread(make_overview_chart, all_sites)
+    await _reply_photo_safe(
+        target_msg,
+        buf,
+        format_overview_html(all_sites),
+        reply_markup=InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("🏆 紅黑榜 Top 5", callback_data="rank"),
+                InlineKeyboardButton("🔄 重新整理", callback_data="overview"),
+            ],
+            [InlineKeyboardButton("🏠 主選單", callback_data="menu")],
+        ]),
+    )
+
+
+async def send_favorites(target_msg, user_id: int):
+    favs = get_favorites(user_id)
+    if not favs:
+        await target_msg.reply_text(
+            "⭐ <b>尚未加入任何關注縣市</b>\n"
+            "先查詢一個縣市，再點選卡片下方的「⭐ 加入關注」，之後就能一鍵總覽！",
+            parse_mode=ParseMode.HTML,
+            reply_markup=main_menu_inline(),
+        )
+        return
+    try:
+        all_sites = await asyncio.to_thread(fetch_all)
+    except requests.RequestException:
+        await target_msg.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
+        return
+    rows = [
+        [InlineKeyboardButton(f"📊 {c}", callback_data=f"county:{c}") for c in favs[i:i + 3]]
+        for i in range(0, len(favs), 3)
+    ]
+    if len(favs) >= 2:
+        rows.append([InlineKeyboardButton(f"⚔️ PK：{favs[0]} vs {favs[1]}", callback_data=f"pk:{favs[0]}|{favs[1]}")])
+    rows.append([InlineKeyboardButton("🏠 主選單", callback_data="menu")])
+    await target_msg.reply_text(
+        format_favorites_html(favs, all_sites) + _stale_banner(),
+        parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup(rows),
+    )
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    welcome = (
+        "🌏 <b>臺灣空品專業監測儀表板</b>\n"
+        "<blockquote>"
+        "• <b>深色 3 合 1 儀表板圖表</b>：AQI 分級＋PM2.5＋區域多污染物\n"
+        "• <b>生活情境 5 星評分</b>：慢跑運動／陽台曬衣／過敏友善／開窗通風\n"
+        "• <b>GPS 定位最近 3 站</b>：地球球面距離精準找站\n"
+        "• <b>雙城 PK 對比</b>：輸入 <code>台北 vs 台中</code> 立刻開戰\n"
+        "• <b>全臺 22 縣市總覽 & 紅黑榜</b>＋<b>個人關注清單</b>"
+        "</blockquote>"
+        "👇 點下方區域選單，或直接傳送定位／輸入縣市名稱："
+    )
+    await update.message.reply_text(welcome, parse_mode=ParseMode.HTML, reply_markup=quick_reply_keyboard())
+    await update.message.reply_text("🎛️ <b>快速導覽選單</b>", parse_mode=ParseMode.HTML, reply_markup=main_menu_inline())
+
+
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = (
+        "📖 <b>指令與進階玩法</b>\n"
+        "<blockquote>"
+        "• 直接輸入縣市或測站：<code>台北</code>、<code>臺中</code>、<code>士林</code>\n"
+        "• 雙城 PK：<code>台北 vs 高雄</code> 或 <code>/compare 台北 台中</code>\n"
+        "• /overview — 全臺 22 縣市平均 AQI 總覽長條圖\n"
+        "• /rank — 全臺空氣最佳／最差 Top 5 紅黑榜\n"
+        "• /fav — 查看我的關注縣市總覽\n"
+        "• 傳送 GPS 定位 — 自動找離你最近的 3 座官方測站"
+        "</blockquote>"
+        "ℹ️ 資料來源：環境部環境資料開放平臺 <code>aqx_p_432</code>（全臺 84 座國家級測站，每小時更新）。"
+    )
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=main_menu_inline())
+
+
+async def rank_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await send_rank(update.message)
+
+
+async def overview_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await send_overview(update.message)
+
+
+async def fav_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await send_favorites(update.message, update.effective_user.id)
+
+
+async def compare_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if len(context.args) < 2:
+        await update.message.reply_text(
+            "⚔️ 用法：<code>/compare 縣市1 縣市2</code>（例：<code>/compare 台北 台中</code>）\n"
+            "也可以直接打：<code>台北 vs 台中</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    await send_compare(update.message, context.args[0], context.args[1])
+
+
+async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.chat.send_action(ChatAction.UPLOAD_PHOTO)
+    loc = update.message.location
+    try:
+        nearest, all_sites = await asyncio.to_thread(find_nearest_stations, loc.latitude, loc.longitude, 3)
+    except requests.RequestException:
+        await update.message.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
+        return
+    buf = await asyncio.to_thread(make_comparison_chart, nearest, all_sites, "離你最近的 3 座環境部測站空品對比")
+    await _reply_photo_safe(
+        update.message,
+        buf,
+        format_nearest_html(nearest),
+        reply_markup=county_action_buttons(nearest[0]["county"], update.effective_user.id),
+    )
+
+
+async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    user_id = q.from_user.id
+    data = q.data
+
+    if data.startswith("fav:"):
+        county = data.split(":", 1)[1]
+        added, _ = toggle_favorite(user_id, county)
+        await q.answer(f"⭐ 已加入關注：{county}" if added else f"已取消關注：{county}", show_alert=False)
+        try:
+            await q.edit_message_reply_markup(reply_markup=county_action_buttons(county, user_id))
+        except Exception:
+            pass
+        return
+
+    await q.answer()
+
+    if data == "menu":
+        await q.message.reply_text("🎛️ <b>快速導覽選單</b>", parse_mode=ParseMode.HTML, reply_markup=main_menu_inline())
+    elif data == "rank":
+        await send_rank(q.message)
+    elif data == "overview":
+        await send_overview(q.message)
+    elif data == "favs":
+        await send_favorites(q.message, user_id)
+    elif data.startswith("pk:"):
+        a, b = data.split(":", 1)[1].split("|", 1)
+        await send_compare(q.message, a, b)
+    elif data.startswith("region:"):
+        rkey = data.split(":", 1)[1]
+        rname, counties = REGIONS[rkey]
+        rows = [
+            [InlineKeyboardButton(c, callback_data=f"county:{c}") for c in counties[i:i + 3]]
+            for i in range(0, len(counties), 3)
+        ]
+        rows.append([InlineKeyboardButton("⬅️ 回主選單", callback_data="menu")])
+        await q.message.reply_text(
+            f"📌 <b>{rname}</b> — 請選擇縣市：",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+    elif data.startswith("county:"):
+        await send_county_dashboard(q.message, user_id, data.split(":", 1)[1], force=False)
+    elif data.startswith("refresh:"):
+        await send_county_dashboard(q.message, user_id, data.split(":", 1)[1], force=True)
+    elif data.startswith("scene:"):
+        county = data.split(":", 1)[1]
+        try:
+            sites, _ = await asyncio.to_thread(query_with_all, county)
+        except requests.RequestException:
+            await q.message.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
+            return
+        if sites:
+            await q.message.reply_text(format_scenario_html(sites) + _stale_banner(), parse_mode=ParseMode.HTML)
+    elif data.startswith("detail:"):
+        county = data.split(":", 1)[1]
+        try:
+            sites, _ = await asyncio.to_thread(query_with_all, county)
+        except requests.RequestException:
+            await q.message.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
+            return
+        if sites:
+            await q.message.reply_text(format_detail_html(sites) + _stale_banner(), parse_mode=ParseMode.HTML)
+
+
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text.strip()
+    if "紅黑榜" in text:
+        await send_rank(update.message)
+        return
+    if "我的關注" in text:
+        await send_favorites(update.message, update.effective_user.id)
+        return
+    if "總覽" in text:
+        await send_overview(update.message)
+        return
+
+    m = re.match(r"^(\S+)\s*(?:vs\.?|VS\.?|比|對比)\s*(\S+)$", text)
+    if m:
+        await send_compare(update.message, m.group(1), m.group(2))
+        return
+
+    await send_county_dashboard(update.message, update.effective_user.id, text)
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    """全域例外與逾時攔截，避免機器人靜默失敗或崩潰。"""
+    logger.error("處理訊息時發生例外：%s", context.error, exc_info=context.error)
+    if isinstance(update, Update) and update.effective_message:
+        try:
+            await update.effective_message.reply_text("⚠️ 網路連線不穩或回應逾時，請稍後再試一次。")
+        except Exception:
+            pass
+
+
+async def post_init(app: Application):
+    await app.bot.set_my_commands([
+        BotCommand("start", "開啟互動主選單與功能介紹"),
+        BotCommand("overview", "全臺 22 縣市平均 AQI 總覽圖"),
+        BotCommand("rank", "全臺即時空氣品質紅黑榜 Top 5"),
+        BotCommand("compare", "雙城空品 PK（例：/compare 台北 台中）"),
+        BotCommand("fav", "我的關注縣市即時總覽"),
+        BotCommand("help", "查看指令與進階玩法"),
+    ])
+
+
+def main():
+    if not TOKEN:
+        raise RuntimeError("找不到 TELEGRAM_TOKEN，請檢查 .env 檔")
+    app = (
+        Application.builder()
+        .token(TOKEN)
+        .connect_timeout(15)
+        .read_timeout(20)
+        .write_timeout(20)
+        .post_init(post_init)
+        .build()
+    )
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("rank", rank_cmd))
+    app.add_handler(CommandHandler("overview", overview_cmd))
+    app.add_handler(CommandHandler("fav", fav_cmd))
+    app.add_handler(CommandHandler("compare", compare_cmd))
+    app.add_handler(CallbackQueryHandler(handle_callback))
+    app.add_handler(MessageHandler(filters.LOCATION, handle_location))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+    app.add_error_handler(error_handler)
+    print("旗艦版空品機器人啟動中（含逾時容錯與非同步防阻塞）…")
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()

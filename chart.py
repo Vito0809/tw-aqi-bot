@@ -1,0 +1,288 @@
+"""深色科技儀表板風格圖表模組（縣市儀表板、雙城 PK、全臺 22 縣市總覽、全臺紅黑榜）"""
+import io
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib import font_manager
+
+from aqi_api import get_county_summary
+
+for _f in ["Noto Sans CJK TC", "Microsoft JhengHei", "PingFang TC", "Heiti TC", "Arial Unicode MS"]:
+    if any(_f in x.name for x in font_manager.fontManager.ttflist):
+        plt.rcParams["font.family"] = _f
+        break
+plt.rcParams["axes.unicode_minus"] = False
+
+BG = "#0f172a"
+CARD = "#1e293b"
+TEXT = "#f8fafc"
+MUTED = "#94a3b8"
+GRID = "#334155"
+
+
+def _aqi_color(aqi):
+    if aqi is None:
+        return "#64748b"
+    if aqi <= 50:
+        return "#22c55e"
+    if aqi <= 100:
+        return "#eab308"
+    if aqi <= 150:
+        return "#f97316"
+    if aqi <= 200:
+        return "#ef4444"
+    if aqi <= 300:
+        return "#a855f7"
+    return "#991b1b"
+
+
+def _avg(vals):
+    clean = [v for v in vals if v is not None]
+    return round(sum(clean) / len(clean), 1) if clean else 0
+
+
+def _style_ax(ax):
+    ax.set_facecolor(CARD)
+    ax.tick_params(colors=TEXT, labelsize=9.2)
+    ax.xaxis.label.set_color(MUTED)
+    ax.yaxis.label.set_color(MUTED)
+    for spine in ["top", "right"]:
+        ax.spines[spine].set_visible(False)
+    for spine in ["bottom", "left"]:
+        ax.spines[spine].set_color(GRID)
+    ax.grid(axis="y", linestyle="--", alpha=0.35, color=GRID)
+    ax.set_axisbelow(True)
+
+
+def _short_site_label(s: dict) -> str:
+    c2 = s["county"][:2]
+    name = s["sitename"]
+    return name if name.startswith(c2) else f"{c2}·{name}"
+
+
+def make_comparison_chart(sites: list[dict], all_sites: list[dict], custom_title: str = None) -> io.BytesIO:
+    """深色 3 合 1 儀表板：上 AQI 長條圖、下左 PM2.5 長條圖、下右 4 大污染物平均組成。"""
+    avg_aqi = _avg([s["aqi"] for s in all_sites])
+    avg_pm = _avg([s["pm25"] for s in all_sites])
+    county = sites[0]["county"]
+    pubtime = sites[0].get("publishtime") or ""
+
+    if len(sites) == 1:
+        s = sites[0]
+        valid = [x for x in all_sites if x["aqi"] is not None]
+        max_s = max(valid, key=lambda x: x["aqi"])
+        min_s = min(valid, key=lambda x: x["aqi"])
+        labels = [
+            f"{s['sitename']}\n(本測站)",
+            "全臺平均",
+            f"{max_s['sitename']}\n(全臺最高)",
+            f"{min_s['sitename']}\n(全臺最低)",
+        ]
+        aqi_vals = [s["aqi"] or 0, avg_aqi, max_s["aqi"] or 0, min_s["aqi"] or 0]
+        pm_vals = [s["pm25"] or 0, avg_pm, max_s["pm25"] or 0, min_s["pm25"] or 0]
+        title = custom_title or f"{county}（官方 1 站）與全臺基準對比"
+    else:
+        ordered = sorted(sites, key=lambda x: (x["aqi"] is not None, x["aqi"] or 0), reverse=True)
+        labels = [
+            f"{s['sitename']}\n({s['distance_km']}km)" if "distance_km" in s else s["sitename"]
+            for s in ordered
+        ]
+        aqi_vals = [s["aqi"] or 0 for s in ordered]
+        pm_vals = [s["pm25"] or 0 for s in ordered]
+        title = custom_title or f"{county}各官方測站空品儀表板（共 {len(sites)} 站）"
+
+    fig = plt.figure(figsize=(8.6, 7.8), dpi=160, facecolor=BG)
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.15, 1.0], width_ratios=[1.5, 1.0], hspace=0.45, wspace=0.25)
+
+    ax_aqi = fig.add_subplot(gs[0, :])
+    ax_pm = fig.add_subplot(gs[1, 0])
+    ax_pol = fig.add_subplot(gs[1, 1])
+
+    fig.suptitle(title, fontsize=14, fontweight="bold", color=TEXT, y=0.965)
+    fig.text(0.5, 0.922, f"更新時間：{pubtime}　｜　全臺即時均值 AQI {avg_aqi} / PM2.5 {avg_pm} μg/m³",
+             ha="center", fontsize=9.5, color=MUTED)
+
+    # 1. 上方全寬：AQI
+    _style_ax(ax_aqi)
+    bars1 = ax_aqi.bar(labels, aqi_vals, color=[_aqi_color(v if v > 0 else None) for v in aqi_vals], width=0.58)
+    ax_aqi.set_title("空氣品質指標 AQI（依環境部官方分級著色）", fontsize=11, pad=8, loc="left", color=TEXT)
+    ax_aqi.set_ylabel("AQI")
+    ymax1 = max(max(aqi_vals, default=50), avg_aqi) * 1.24 + 8
+    ax_aqi.set_ylim(0, ymax1)
+    ax_aqi.axhline(avg_aqi, color="#38bdf8", linestyle="--", linewidth=1.4, label=f"全臺平均 ({avg_aqi})")
+    leg = ax_aqi.legend(loc="upper right", facecolor=BG, edgecolor=GRID, fontsize=9)
+    for t in leg.get_texts():
+        t.set_color(TEXT)
+    for bar, v in zip(bars1, aqi_vals):
+        ax_aqi.text(bar.get_x() + bar.get_width() / 2, v + ymax1 * 0.02, f"{v:g}",
+                    ha="center", va="bottom", fontsize=9 if len(labels) <= 8 else 8, fontweight="bold", color=TEXT)
+    if len(labels) > 7:
+        ax_aqi.tick_params(axis="x", rotation=28, labelsize=8.2)
+
+    # 2. 下左：PM2.5
+    _style_ax(ax_pm)
+    bars2 = ax_pm.bar(labels, pm_vals, color="#6366f1", width=0.58)
+    ax_pm.set_title("細懸浮微粒 PM2.5 (μg/m³)", fontsize=10.5, pad=8, loc="left", color=TEXT)
+    ymax2 = max(max(pm_vals, default=15), avg_pm) * 1.25 + 3
+    ax_pm.set_ylim(0, ymax2)
+    ax_pm.axhline(avg_pm, color="#f43f5e", linestyle="--", linewidth=1.3, label=f"全臺均值 ({avg_pm})")
+    leg2 = ax_pm.legend(loc="upper right", facecolor=BG, edgecolor=GRID, fontsize=8.5)
+    for t in leg2.get_texts():
+        t.set_color(TEXT)
+    for bar, v in zip(bars2, pm_vals):
+        ax_pm.text(bar.get_x() + bar.get_width() / 2, v + ymax2 * 0.025, f"{v:g}",
+                   ha="center", va="bottom", fontsize=8 if len(labels) <= 8 else 7.2, color=TEXT)
+    if len(labels) > 5:
+        ax_pm.tick_params(axis="x", rotation=35 if len(labels) > 8 else 25, labelsize=7.5 if len(labels) > 8 else 8)
+
+    # 3. 下右：區域多污染物平均組成
+    _style_ax(ax_pol)
+    pol_specs = [("PM2.5", "pm25", "#818cf8"), ("PM10", "pm10", "#38bdf8"),
+                 ("O3", "o3", "#34d399"), ("NO2", "no2", "#fbbf24")]
+    p_names = [p[0] for p in pol_specs][::-1]
+    p_vals = [_avg([s[p[1]] for s in sites]) for p in pol_specs][::-1]
+    p_cols = [p[2] for p in pol_specs][::-1]
+    bars3 = ax_pol.barh(p_names, p_vals, color=p_cols, height=0.55)
+    ax_pol.set_title("區域平均污染物濃度", fontsize=10.5, pad=8, loc="left", color=TEXT)
+    ax_pol.grid(axis="x", linestyle="--", alpha=0.35, color=GRID)
+    ax_pol.grid(axis="y", visible=False)
+    xmax3 = max(p_vals, default=20) * 1.28 + 5
+    ax_pol.set_xlim(0, xmax3)
+    for bar, v in zip(bars3, p_vals):
+        ax_pol.text(v + xmax3 * 0.03, bar.get_y() + bar.get_height() / 2, f"{v:g}",
+                    va="center", ha="left", fontsize=9, fontweight="bold", color=TEXT)
+
+    fig.text(0.98, 0.015, "資料來源：環境部環境資料開放平臺 (aqx_p_432)｜@tw_aqi_helper_bot",
+             ha="right", fontsize=8, color=MUTED)
+    fig.subplots_adjust(left=0.09, right=0.96, top=0.86, bottom=0.11)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=BG)
+    plt.close(fig)
+    buf.seek(0)
+    return buf
+
+
+def make_ranking_chart(all_sites: list[dict]) -> io.BytesIO:
+    """全臺空氣最佳 Top 5 vs 最差 Top 5 左右對比長條圖。"""
+    valid = sorted([s for s in all_sites if s["aqi"] is not None], key=lambda x: x["aqi"])
+    best5 = valid[:5]
+    worst5 = valid[-5:][::-1]
+    avg_aqi = _avg([s["aqi"] for s in valid])
+    pubtime = valid[0]["publishtime"] if valid else ""
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8.8, 4.8), dpi=160, facecolor=BG)
+    fig.suptitle("全臺即時空氣品質紅黑榜（AQI）", fontsize=14, fontweight="bold", color=TEXT, y=0.955)
+    fig.text(0.5, 0.89, f"更新時間：{pubtime}　｜　全臺 {len(valid)} 站平均 AQI：{avg_aqi}",
+             ha="center", fontsize=9.5, color=MUTED)
+
+    for ax, group, subtitle in [(ax1, best5, "空氣最佳 Top 5"), (ax2, worst5, "空氣最差 Top 5")]:
+        _style_ax(ax)
+        ax.grid(axis="x", linestyle="--", alpha=0.35, color=GRID)
+        ax.grid(axis="y", visible=False)
+        names = [_short_site_label(s) for s in group][::-1]
+        vals = [s["aqi"] for s in group][::-1]
+        bars = ax.barh(names, vals, color=[_aqi_color(v) for v in vals], height=0.58)
+        ax.set_title(subtitle, fontsize=11, pad=8, loc="left", color=TEXT)
+        xmax = max(max(vals, default=50), avg_aqi) * 1.25 + 10
+        ax.set_xlim(0, xmax)
+        ax.axvline(avg_aqi, color="#38bdf8", linestyle="--", linewidth=1.2)
+        for bar, v in zip(bars, vals):
+            ax.text(v + xmax * 0.025, bar.get_y() + bar.get_height() / 2, f"{int(v)}",
+                    va="center", ha="left", fontsize=9.5, fontweight="bold", color=TEXT)
+
+    fig.text(0.98, 0.02, "虛線＝全臺平均 AQI｜資料來源：環境部 (aqx_p_432)｜@tw_aqi_helper_bot",
+             ha="right", fontsize=8, color=MUTED)
+    fig.subplots_adjust(left=0.17, right=0.96, top=0.79, bottom=0.12, wspace=0.40)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=BG)
+    plt.close(fig)
+    buf.seek(0)
+    return buf
+
+
+def make_compare_chart(sites_a: list[dict], sites_b: list[dict]) -> io.BytesIO:
+    """雙城空品 PK 群組長條對比圖（AQI、PM2.5、PM10、O3、NO2）。"""
+    ca, cb = sites_a[0]["county"], sites_b[0]["county"]
+    pubtime = sites_a[0].get("publishtime") or ""
+
+    metrics = [("AQI", "aqi"), ("PM2.5", "pm25"), ("PM10", "pm10"), ("O3", "o3"), ("NO2", "no2")]
+    labels = [m[0] for m in metrics]
+    vals_a = [_avg([s[m[1]] for s in sites_a]) for m in metrics]
+    vals_b = [_avg([s[m[1]] for s in sites_b]) for m in metrics]
+
+    winner = f"較佳：{ca}" if vals_a[0] < vals_b[0] else (f"較佳：{cb}" if vals_b[0] < vals_a[0] else "兩地平手")
+
+    fig, ax = plt.subplots(figsize=(8.4, 5.2), dpi=160, facecolor=BG)
+    _style_ax(ax)
+    x = np.arange(len(labels))
+    w = 0.36
+    b1 = ax.bar(x - w / 2, vals_a, width=w, color="#38bdf8", label=f"{ca}（{len(sites_a)} 站均值）")
+    b2 = ax.bar(x + w / 2, vals_b, width=w, color="#fb7185", label=f"{cb}（{len(sites_b)} 站均值）")
+
+    fig.suptitle(f"雙城空品 PK：{ca} vs {cb}（{winner}）", fontsize=14, fontweight="bold", color=TEXT, y=0.955)
+    fig.text(0.5, 0.895, f"更新時間：{pubtime}　｜　數值越低代表空氣品質越佳",
+             ha="center", fontsize=9.5, color=MUTED)
+
+    ymax = max(max(vals_a + vals_b, default=50), 20) * 1.25 + 6
+    ax.set_ylim(0, ymax)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, fontsize=10.5, fontweight="bold")
+    leg = ax.legend(loc="upper right", facecolor=BG, edgecolor=GRID, fontsize=9.5)
+    for t in leg.get_texts():
+        t.set_color(TEXT)
+
+    for bars in (b1, b2):
+        for bar in bars:
+            v = bar.get_height()
+            ax.text(bar.get_x() + bar.get_width() / 2, v + ymax * 0.02, f"{v:g}",
+                    ha="center", va="bottom", fontsize=9, fontweight="bold", color=TEXT)
+
+    fig.text(0.98, 0.02, "資料來源：環境部 (aqx_p_432)｜@tw_aqi_helper_bot", ha="right", fontsize=8, color=MUTED)
+    fig.subplots_adjust(left=0.09, right=0.96, top=0.82, bottom=0.12)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=BG)
+    plt.close(fig)
+    buf.seek(0)
+    return buf
+
+
+def make_overview_chart(all_sites: list[dict]) -> io.BytesIO:
+    """全臺 22 縣市平均 AQI 總覽長條圖。"""
+    rows = get_county_summary(all_sites)
+    avg_tw = _avg([r["aqi"] for r in rows])
+    pubtime = all_sites[0]["publishtime"] if all_sites else ""
+
+    names = [r["county"] for r in rows][::-1]
+    vals = [r["aqi"] for r in rows][::-1]
+    cols = [_aqi_color(v) for v in vals]
+
+    fig, ax = plt.subplots(figsize=(8.2, 8.8), dpi=155, facecolor=BG)
+    _style_ax(ax)
+    ax.grid(axis="x", linestyle="--", alpha=0.35, color=GRID)
+    ax.grid(axis="y", visible=False)
+
+    bars = ax.barh(names, vals, color=cols, height=0.66)
+    xmax = max(max(vals, default=50), avg_tw) * 1.18 + 8
+    ax.set_xlim(0, xmax)
+    ax.axvline(avg_tw, color="#38bdf8", linestyle="--", linewidth=1.4, label=f"全臺平均 ({avg_tw})")
+    leg = ax.legend(loc="lower right", facecolor=BG, edgecolor=GRID, fontsize=9.5)
+    for t in leg.get_texts():
+        t.set_color(TEXT)
+
+    for bar, v in zip(bars, vals):
+        ax.text(v + xmax * 0.015, bar.get_y() + bar.get_height() / 2, f"{v:g}",
+                va="center", ha="left", fontsize=8.8, fontweight="bold", color=TEXT)
+
+    fig.suptitle("全臺 22 縣市即時平均 AQI 總覽", fontsize=14, fontweight="bold", color=TEXT, y=0.965)
+    fig.text(0.5, 0.932, f"更新時間：{pubtime}　｜　依環境部官方 AQI 分級著色",
+             ha="center", fontsize=9.5, color=MUTED)
+    fig.text(0.98, 0.012, "資料來源：環境部 (aqx_p_432)｜@tw_aqi_helper_bot", ha="right", fontsize=8, color=MUTED)
+    fig.subplots_adjust(left=0.14, right=0.95, top=0.90, bottom=0.055)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=BG)
+    plt.close(fig)
+    buf.seek(0)
+    return buf

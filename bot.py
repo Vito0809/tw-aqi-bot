@@ -35,6 +35,7 @@ from telegram.ext import (
 )
 
 from aqi_api import (
+    POLLUTANTS,
     REGIONS,
     clear_cache,
     fetch_all,
@@ -45,16 +46,19 @@ from aqi_api import (
     format_favorites_html,
     format_nearest_html,
     format_overview_html,
+    format_pollutant_html,
     format_rank_html,
     format_scenario_html,
     get_cache_info,
     is_using_stale_cache,
+    normalize_pollutant,
     query_with_all,
 )
 from chart import (
     make_compare_chart,
     make_comparison_chart,
     make_overview_chart,
+    make_pollutant_chart,
     make_ranking_chart,
     make_stats_chart,
     make_trend_chart,
@@ -144,7 +148,30 @@ def main_menu_inline() -> InlineKeyboardMarkup:
             InlineKeyboardButton("⭐ 我的關注縣市", callback_data="favs"),
             InlineKeyboardButton("⚔️ 雙城空品 PK", callback_data="pk_pick1"),
         ],
+        [
+            InlineKeyboardButton("🧪 依污染物查詢（PM2.5 / O₃ / NO₂…）", callback_data="pol_menu"),
+        ],
     ])
+
+
+def pollutant_menu_inline(county: str | None = None, active_key: str | None = None) -> InlineKeyboardMarkup:
+    keys = ["pm25", "pm10", "o3", "no2", "so2", "co"]
+    rows = []
+    for i in range(0, len(keys), 2):
+        row = []
+        for k in keys[i:i + 2]:
+            label = f"✓ {POLLUTANTS[k]['name']}" if k == active_key else POLLUTANTS[k]["name"]
+            cb = f"pol_c:{k}|{county}" if county else f"pol:{k}"
+            row.append(InlineKeyboardButton(label, callback_data=cb))
+        rows.append(row)
+    if county:
+        rows.append([
+            InlineKeyboardButton(f"📊 回 {county} 儀表板", callback_data=f"county:{county}"),
+            InlineKeyboardButton("🗺️ 看全臺排行", callback_data=f"pol:{active_key or 'pm25'}"),
+        ])
+    else:
+        rows.append([InlineKeyboardButton("🏠 主選單", callback_data="menu")])
+    return InlineKeyboardMarkup(rows)
 
 
 def pk_step1_inline() -> InlineKeyboardMarkup:
@@ -368,6 +395,35 @@ async def send_overview(target_msg, user_id: int | None = None):
             ],
             [InlineKeyboardButton("🏠 主選單", callback_data="menu")],
         ]),
+    )
+
+
+async def send_pollutant(target_msg, user_id: int | None, pol_key: str, county_query: str | None = None):
+    await target_msg.chat.send_action(ChatAction.UPLOAD_PHOTO)
+    try:
+        if county_query:
+            county_sites, all_sites = await asyncio.to_thread(query_with_all, county_query)
+            if not county_sites:
+                await target_msg.reply_text("❓ 找不到該縣市，請重新輸入或直接從選單挑選。", reply_markup=pollutant_menu_inline())
+                return
+            county_name = county_sites[0]["county"]
+            _track_query(user_id, county=county_name)
+        else:
+            all_sites = await asyncio.to_thread(fetch_all)
+            county_sites = None
+            county_name = None
+            _track_query(user_id)
+    except requests.RequestException:
+        await target_msg.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
+        return
+
+    buf = await asyncio.to_thread(make_pollutant_chart, pol_key, all_sites, county_sites)
+    caption = format_pollutant_html(pol_key, all_sites, county_sites)
+    await _reply_photo_safe(
+        target_msg,
+        buf,
+        caption,
+        reply_markup=pollutant_menu_inline(county=county_name, active_key=pol_key),
     )
 
 
@@ -653,7 +709,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📖 <b>指令與進階玩法</b>\n"
         "<blockquote>"
         "• 直接輸入縣市或測站：<code>台北</code>、<code>臺中</code>、<code>士林</code>\n"
-        "• 雙城 PK：<code>台北 vs 高雄</code> 或 <code>/compare 台北 台中</code>\n"
+        "• 雙城 PK：<code>台北 vs 高雄</code> 或 <code>/compare</code>\n"
+        "• /pollutant — 選取指定污染物查詢（PM2.5 / PM10 / O₃ / NO₂ / SO₂ / CO）\n"
         "• /overview — 全臺 22 縣市平均 AQI 總覽長條圖\n"
         "• /rank — 全臺空氣最佳／最差 Top 5 紅黑榜\n"
         "• /fav — 查看我的關注縣市總覽\n"
@@ -712,6 +769,27 @@ async def compare_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     await send_compare(update.message, update.effective_user.id, context.args[0], context.args[1])
+
+
+async def pollutant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await _check_maintenance(update.message, update.effective_user.id):
+        return
+    if not context.args:
+        await update.message.reply_text(
+            "🧪 <b>依污染物即時監測</b>\n請選擇要查看的污染物（也可直接輸入 <code>/pollutant o3 台中</code>）：",
+            parse_mode=ParseMode.HTML,
+            reply_markup=pollutant_menu_inline(),
+        )
+        return
+    pol_key = normalize_pollutant(context.args[0])
+    if not pol_key:
+        await update.message.reply_text(
+            "❓ 找不到該污染物，請從下方選擇：",
+            reply_markup=pollutant_menu_inline(),
+        )
+        return
+    county_query = context.args[1] if len(context.args) >= 2 else None
+    await send_pollutant(update.message, update.effective_user.id, pol_key, county_query=county_query)
 
 
 async def myid_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -967,6 +1045,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_rank(q.message, user_id)
     elif data == "overview":
         await send_overview(q.message, user_id)
+    elif data == "pol_menu":
+        await _edit_or_reply(
+            q.message,
+            "🧪 <b>依污染物即時監測</b>\n請選擇要查看的污染物：",
+            pollutant_menu_inline(),
+        )
+    elif data.startswith("pol:"):
+        pol_key = data.split(":", 1)[1]
+        if pol_key in POLLUTANTS:
+            await send_pollutant(q.message, user_id, pol_key)
+    elif data.startswith("pol_c:"):
+        pol_key, county = data.split(":", 1)[1].split("|", 1)
+        if pol_key in POLLUTANTS:
+            await send_pollutant(q.message, user_id, pol_key, county_query=county)
     elif data == "favs":
         await send_favorites(q.message, user_id)
     elif data == "pk_pick1":
@@ -1036,8 +1128,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
             return
         if sites:
-            _track_query(user_id, county=sites[0]["county"])
-            await q.message.reply_text(format_detail_html(sites) + _stale_banner(), parse_mode=ParseMode.HTML)
+            cname = sites[0]["county"]
+            _track_query(user_id, county=cname)
+            await q.message.reply_text(
+                format_detail_html(sites) + _stale_banner() + "\n\n🧪 <b>點下方按鈕查看本縣市各污染物專項圖表：</b>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=pollutant_menu_inline(county=cname),
+            )
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1053,6 +1150,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if "總覽" in text:
         await send_overview(update.message, user_id)
+        return
+
+    pol_key = normalize_pollutant(text)
+    if pol_key:
+        await send_pollutant(update.message, user_id, pol_key)
         return
 
     m = re.match(r"^(\S+)\s*(?:vs\.?|VS\.?|比|對比)\s*(\S+)$", text)
@@ -1101,9 +1203,10 @@ async def post_init(app: Application):
     _conflict_streak = 0
     await app.bot.set_my_commands([
         BotCommand("start", "開啟互動主選單與功能介紹"),
+        BotCommand("pollutant", "依指定污染物查詢（PM2.5/PM10/O3/NO2/SO2/CO）"),
         BotCommand("overview", "全臺 22 縣市平均 AQI 總覽圖"),
         BotCommand("rank", "全臺即時空氣品質紅黑榜 Top 5"),
-        BotCommand("compare", "雙城空品 PK（例：/compare 台北 台中）"),
+        BotCommand("compare", "雙城空品 PK（支援互動選單）"),
         BotCommand("fav", "我的關注縣市即時總覽"),
         BotCommand("help", "查看指令與進階玩法"),
     ])
@@ -1174,6 +1277,7 @@ def _build_application(use_webhook: bool) -> Application:
     app.add_handler(CommandHandler("overview", overview_cmd))
     app.add_handler(CommandHandler("fav", fav_cmd))
     app.add_handler(CommandHandler("compare", compare_cmd))
+    app.add_handler(CommandHandler("pollutant", pollutant_cmd))
     app.add_handler(CommandHandler("myid", myid_cmd))
     app.add_handler(CommandHandler("admin", admin_cmd))
     app.add_handler(CommandHandler("stats", stats_cmd))

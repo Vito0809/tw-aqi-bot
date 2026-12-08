@@ -473,3 +473,128 @@ def format_favorites_html(fav_counties: list[str], all_sites: list[dict]) -> str
     lines.append("</blockquote>")
     lines.append("👇 點下方按鈕可直接開啟該縣市完整儀表板：")
     return "\n".join(lines)
+
+
+POLLUTANTS = {
+    "pm25": {
+        "name": "PM2.5 細懸浮微粒",
+        "short": "PM2.5",
+        "unit": "μg/m³",
+        "thresholds": (15.4, 35.4, 54.4),
+        "desc": "粒徑小於 2.5 微米，易深入肺泡與血管，主要來自汽機車、工業排放與境內外傳輸。",
+    },
+    "pm10": {
+        "name": "PM10 懸浮微粒",
+        "short": "PM10",
+        "unit": "μg/m³",
+        "thresholds": (50.0, 100.0, 254.0),
+        "desc": "包含揚塵、沙塵暴與道路微粒，濃度高時易引起呼吸道與眼睛不適。",
+    },
+    "o3": {
+        "name": "O₃ 臭氧（小時值）",
+        "short": "O₃",
+        "unit": "ppb",
+        "thresholds": (54.0, 70.0, 85.0),
+        "desc": "由氮氧化物與揮發性有機物經日照光化反應生成，午後晴朗時濃度常偏高。",
+    },
+    "no2": {
+        "name": "NO₂ 二氧化氮",
+        "short": "NO₂",
+        "unit": "ppb",
+        "thresholds": (53.0, 100.0, 360.0),
+        "desc": "主要來自汽機車與燃燒排放，會刺激呼吸道並促使臭氧生成。",
+    },
+    "so2": {
+        "name": "SO₂ 二氧化硫",
+        "short": "SO₂",
+        "unit": "ppb",
+        "thresholds": (35.0, 75.0, 185.0),
+        "desc": "主要來自石化、工業鍋爐與含硫燃料燃燒，高濃度會刺激氣管。",
+    },
+    "co": {
+        "name": "CO 一氧化碳",
+        "short": "CO",
+        "unit": "ppm",
+        "thresholds": (4.4, 9.4, 12.4),
+        "desc": "來自燃料不完全燃燒（如車流尖峰路段），會降低血液攜氧能力。",
+    },
+}
+
+_POLLUTANT_ALIASES = {
+    "pm25": "pm25", "pm2.5": "pm25", "細懸浮微粒": "pm25",
+    "pm10": "pm10", "懸浮微粒": "pm10",
+    "o3": "o3", "o₃": "o3", "臭氧": "o3",
+    "no2": "no2", "no₂": "no2", "二氧化氮": "no2",
+    "so2": "so2", "so₂": "so2", "二氧化硫": "so2",
+    "co": "co", "一氧化碳": "co",
+}
+
+
+def normalize_pollutant(text: str) -> str | None:
+    cleaned = text.strip().lower().replace(" ", "")
+    return _POLLUTANT_ALIASES.get(cleaned)
+
+
+def pollutant_color(pol_key: str, val: float | None) -> str:
+    if val is None:
+        return "#64748b"
+    t1, t2, t3 = POLLUTANTS[pol_key]["thresholds"]
+    if val <= t1:
+        return "#22c55e"
+    if val <= t2:
+        return "#eab308"
+    if val <= t3:
+        return "#f97316"
+    return "#ef4444"
+
+
+def format_pollutant_html(pol_key: str, all_sites: list[dict], county_sites: list[dict] | None = None) -> str:
+    meta = POLLUTANTS[pol_key]
+    unit = meta["unit"]
+    pubtime = html.escape(all_sites[0]["publishtime"]) if all_sites else ""
+    tw_vals = [s[pol_key] for s in all_sites if s.get(pol_key) is not None]
+    tw_avg = _avg(tw_vals)
+
+    if county_sites:
+        county = html.escape(county_sites[0]["county"])
+        valid = sorted(
+            [s for s in county_sites if s.get(pol_key) is not None],
+            key=lambda s: s[pol_key],
+            reverse=True,
+        )
+        c_avg = _avg([s[pol_key] for s in valid])
+        rows = "\n".join(
+            f"• <b>{html.escape(s['sitename'])}</b>：<code>{s[pol_key]:g} {unit}</code>（{html.escape(s['status'])}）"
+            for s in valid[:8]
+        ) or "<i>此縣市目前無該污染物讀數</i>"
+        return "\n".join([
+            f"🧪 <b>{county} — {meta['name']}</b>",
+            f"🕒 <code>{pubtime}</code>",
+            "<blockquote>"
+            f"📊 縣市平均：<b>{c_avg if c_avg is not None else '無'} {unit}</b>　｜　全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>\n"
+            f"ℹ️ {meta['desc']}"
+            "</blockquote>",
+            f"<blockquote>{rows}</blockquote>",
+        ])
+
+    valid_all = sorted(
+        [s for s in all_sites if s.get(pol_key) is not None],
+        key=lambda s: s[pol_key],
+        reverse=True,
+    )
+    top_lines = "\n".join(
+        f"{i}. <b>{html.escape(s['county'])}·{html.escape(s['sitename'])}</b>：<code>{s[pol_key]:g} {unit}</code>"
+        for i, s in enumerate(valid_all[:5], start=1)
+    ) or "<i>目前無有效資料</i>"
+    low_lines = "\n".join(
+        f"{i}. <b>{html.escape(s['county'])}·{html.escape(s['sitename'])}</b>：<code>{s[pol_key]:g} {unit}</code>"
+        for i, s in enumerate(valid_all[-3:][::-1], start=1)
+    ) or "<i>目前無有效資料</i>"
+    return "\n".join([
+        f"🧪 <b>全臺即時 {meta['name']} 監測</b>",
+        f"🕒 <code>{pubtime}</code>　｜　全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>",
+        f"<blockquote>ℹ️ {meta['desc']}</blockquote>",
+        f"🔴 <b>濃度最高 Top 5</b>\n<blockquote>{top_lines}</blockquote>",
+        f"🟢 <b>濃度最低 Top 3</b>\n<blockquote>{low_lines}</blockquote>",
+    ])
+

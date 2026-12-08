@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import font_manager
 
-from aqi_api import get_county_summary
+from aqi_api import POLLUTANTS, get_county_summary, pollutant_color
 
 for _f in ["Noto Sans CJK TC", "Microsoft JhengHei", "PingFang TC", "Heiti TC", "Arial Unicode MS"]:
     if any(_f in x.name for x in font_manager.fontManager.ttflist):
@@ -428,5 +428,74 @@ def make_trend_chart(trend: list[dict], summary: dict) -> io.BytesIO:
     plt.close(fig)
     buf.seek(0)
     return buf
+
+
+def make_pollutant_chart(pol_key: str, all_sites: list[dict], county_sites: list[dict] | None = None) -> io.BytesIO:
+    meta = POLLUTANTS[pol_key]
+    unit = meta["unit"]
+    pubtime = all_sites[0]["publishtime"] if all_sites else ""
+    tw_avg = _avg([s[pol_key] for s in all_sites if s.get(pol_key) is not None])
+
+    if county_sites:
+        county = county_sites[0]["county"]
+        valid = sorted(
+            [s for s in county_sites if s.get(pol_key) is not None],
+            key=lambda s: s[pol_key],
+            reverse=True,
+        )
+        names = [s["sitename"] for s in valid][::-1]
+        vals = [s[pol_key] for s in valid][::-1]
+        title = f"{county} 各測站 {meta['name']} 比較"
+        subtitle = f"更新時間：{pubtime}　｜　單位：{unit}　｜　全臺平均：{tw_avg:g} {unit}"
+    else:
+        valid = sorted(
+            [s for s in all_sites if s.get(pol_key) is not None],
+            key=lambda s: s[pol_key],
+            reverse=True,
+        )[:10]
+        names = [_short_site_label(s) for s in valid][::-1]
+        vals = [s[pol_key] for s in valid][::-1]
+        title = f"全臺 {meta['name']} 濃度最高 Top {len(valid)}"
+        subtitle = f"更新時間：{pubtime}　｜　單位：{unit}　｜　全臺平均：{tw_avg:g} {unit}"
+
+    fig_h = max(4.8, 0.52 * len(names) + 2.2)
+    fig, ax = plt.subplots(figsize=(8.4, fig_h), dpi=160, facecolor=BG)
+    _style_ax(ax)
+    ax.grid(axis="x", linestyle="--", alpha=0.35, color=GRID)
+    ax.grid(axis="y", visible=False)
+
+    if names:
+        cols = [pollutant_color(pol_key, v) for v in vals]
+        bars = ax.barh(names, vals, color=cols, height=0.6)
+        xmax = max(max(vals, default=1), tw_avg) * 1.24 + (0.5 if unit == "ppm" else 5)
+        ax.set_xlim(0, xmax)
+        ax.set_xlabel(f"{meta['short']} ({unit})")
+        ax.axvline(tw_avg, color="#38bdf8", linestyle="--", linewidth=1.4, label=f"全臺平均 ({tw_avg:g} {unit})")
+        leg = ax.legend(loc="lower right", facecolor=BG, edgecolor=GRID, fontsize=9)
+        for t in leg.get_texts():
+            t.set_color(TEXT)
+        for bar, v in zip(bars, vals):
+            ax.text(
+                v + xmax * 0.018,
+                bar.get_y() + bar.get_height() / 2,
+                f"{v:g}",
+                va="center", ha="left", fontsize=9.2, fontweight="bold", color=TEXT,
+            )
+    else:
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.text(0.5, 0.5, "目前無該污染物有效測站資料", ha="center", va="center", fontsize=12, color=MUTED, transform=ax.transAxes)
+
+    fig.suptitle(title, fontsize=14, fontweight="bold", color=TEXT, y=0.96)
+    fig.text(0.5, 0.90, subtitle, ha="center", fontsize=9.3, color=MUTED)
+    fig.text(0.98, 0.016, "資料來源：環境部 (aqx_p_432)｜@tw_aqi_helper_bot", ha="right", fontsize=8, color=MUTED)
+    fig.subplots_adjust(left=0.20, right=0.95, top=0.84, bottom=0.11)
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=BG)
+    plt.close(fig)
+    buf.seek(0)
+    return buf
+
 
 

@@ -13,6 +13,16 @@
 - 全臺 22 縣市平均總覽（`/overview`）、紅黑榜（`/rank`）、個人關注清單（`/fav`）
 - 管理員統計與維護工具（`/admin`、`/stats`、`/trend`、`/export_stats`、`/restart` 等，需設定 `ADMIN_USER_ID`）
 
+## 系統架構
+
+```mermaid
+flowchart LR
+    U["使用者 (Telegram)"] <-->|"HTTPS Webhook"| TG["Telegram Bot API"]
+    TG <-->|"POST /webhook + Secret Token"| R["Render Web Service (Docker)"]
+    R <-->|"aqx_p_432 (60s 快取)"| MOENV["環境部開放資料平臺"]
+    UR["UptimeRobot (每 5 分鐘)"] -->|"GET / 健康檢查"| R
+```
+
 ## 檔案說明
 
 ```text

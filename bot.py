@@ -832,6 +832,7 @@ async def send_health(target_msg):
     env_data_dir = f"<code>{html.escape(str(data_dir))}</code>"
     gist_txt = "✅ 已啟用（重啟自動還原）" if is_cloud_sync_enabled() else "⚪ 未設定"
     sched_cnt = get_total_schedule_count()
+    sched_engine = "✅ 運行中" if (_scheduler_task is not None and not _scheduler_task.done()) else "❌ 未啟動"
     mode_txt = "⚡ Webhook（自動喚醒／零衝突）" if _get_webhook_url() else "🔄 Polling"
 
     text = (
@@ -854,7 +855,7 @@ async def send_health(target_msg):
         "<blockquote>"
         f"• 環境變數：MOENV {env_moenv} ｜ TG {env_tg} ｜ ADMIN {env_admin}\n"
         f"• 雲端同步（Gist）：{gist_txt}\n"
-        f"• 啟用中定時排程：<b>{sched_cnt}</b> 組\n"
+        f"• 定時排程引擎：{sched_engine}（啟用中 <b>{sched_cnt}</b> 組）\n"
         f"• 資料目錄：{env_data_dir}（{'✅ 可寫入' if writable else '❌ 不可寫入'}）"
         "</blockquote>"
     )
@@ -1870,6 +1871,7 @@ def _build_application(use_webhook: bool) -> Application:
 
 
 async def _run_webhook(app: Application, base_url: str, port: int) -> None:
+    global _scheduler_task
     import tornado.web
 
     secret = hashlib.sha256(TOKEN.encode("utf-8")).hexdigest()[:32]
@@ -1918,6 +1920,13 @@ async def _run_webhook(app: Application, base_url: str, port: int) -> None:
 
     async with app:
         await app.start()
+        try:
+            await post_init(app)
+            print("定時通知排程引擎與指令選單已啟動。")
+        except Exception as exc:
+            logger.warning("執行 post_init 發生例外：%s", exc)
+            if _scheduler_task is None or _scheduler_task.done():
+                _scheduler_task = asyncio.create_task(_schedule_loop(app))
         for attempt in range(1, 6):
             try:
                 await app.bot.set_webhook(

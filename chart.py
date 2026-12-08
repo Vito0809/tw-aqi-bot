@@ -433,6 +433,8 @@ def make_trend_chart(trend: list[dict], summary: dict) -> io.BytesIO:
 def make_pollutant_chart(pol_key: str, all_sites: list[dict], county_sites: list[dict] | None = None) -> io.BytesIO:
     meta = POLLUTANTS[pol_key]
     unit = meta["unit"]
+    chart_name = meta["name"].replace("₂", "2").replace("₃", "3")
+    chart_short = meta["short"].replace("₂", "2").replace("₃", "3")
     pubtime = all_sites[0]["publishtime"] if all_sites else ""
     tw_avg = _avg([s[pol_key] for s in all_sites if s.get(pol_key) is not None])
 
@@ -445,7 +447,7 @@ def make_pollutant_chart(pol_key: str, all_sites: list[dict], county_sites: list
         )
         names = [s["sitename"] for s in valid][::-1]
         vals = [s[pol_key] for s in valid][::-1]
-        title = f"{county} 各測站 {meta['name']} 比較"
+        title = f"{county} 各測站 {chart_name} 比較"
         subtitle = f"更新時間：{pubtime}　｜　單位：{unit}　｜　全臺平均：{tw_avg:g} {unit}"
     else:
         valid = sorted(
@@ -455,7 +457,7 @@ def make_pollutant_chart(pol_key: str, all_sites: list[dict], county_sites: list
         )[:10]
         names = [_short_site_label(s) for s in valid][::-1]
         vals = [s[pol_key] for s in valid][::-1]
-        title = f"全臺 {meta['name']} 濃度最高 Top {len(valid)}"
+        title = f"全臺 {chart_name} 濃度最高 Top {len(valid)}"
         subtitle = f"更新時間：{pubtime}　｜　單位：{unit}　｜　全臺平均：{tw_avg:g} {unit}"
 
     fig_h = max(4.8, 0.52 * len(names) + 2.2)
@@ -469,7 +471,7 @@ def make_pollutant_chart(pol_key: str, all_sites: list[dict], county_sites: list
         bars = ax.barh(names, vals, color=cols, height=0.6)
         xmax = max(max(vals, default=1), tw_avg) * 1.24 + (0.5 if unit == "ppm" else 5)
         ax.set_xlim(0, xmax)
-        ax.set_xlabel(f"{meta['short']} ({unit})")
+        ax.set_xlabel(f"{chart_short} ({unit})")
         ax.axvline(tw_avg, color="#38bdf8", linestyle="--", linewidth=1.4, label=f"全臺平均 ({tw_avg:g} {unit})")
         leg = ax.legend(loc="lower right", facecolor=BG, edgecolor=GRID, fontsize=9)
         for t in leg.get_texts():

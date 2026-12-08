@@ -1,8 +1,11 @@
 import json
 import os
 from pathlib import Path
+import threading
 
 from cloud_sync import push_file_async
+
+_lock = threading.Lock()
 
 
 def _db_path() -> Path:
@@ -11,7 +14,7 @@ def _db_path() -> Path:
     return base / "favorites.json"
 
 
-def _load() -> dict:
+def _load_locked() -> dict:
     path = _db_path()
     if not path.exists():
         return {}
@@ -21,33 +24,37 @@ def _load() -> dict:
         return {}
 
 
-def _save(data: dict):
+def _save_locked(data: dict):
     try:
         content = json.dumps(data, ensure_ascii=False, indent=2)
         path = _db_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(tmp, path)
         push_file_async("favorites.json", content)
     except OSError:
         pass
 
 
 def get_favorites(user_id: int) -> list[str]:
-    return _load().get(str(user_id), [])
+    with _lock:
+        return list(_load_locked().get(str(user_id), []))
 
 
 def toggle_favorite(user_id: int, county: str) -> tuple[bool, list[str]]:
-    data = _load()
-    key = str(user_id)
-    favs = data.get(key, [])
-    if county in favs:
-        favs.remove(county)
-        added = False
-    else:
-        if len(favs) >= 6:
-            favs = favs[-5:]
-        favs.append(county)
-        added = True
-    data[key] = favs
-    _save(data)
-    return added, favs
+    with _lock:
+        data = _load_locked()
+        key = str(user_id)
+        favs = data.get(key, [])
+        if county in favs:
+            favs.remove(county)
+            added = False
+        else:
+            if len(favs) >= 6:
+                favs = favs[-5:]
+            favs.append(county)
+            added = True
+        data[key] = favs
+        _save_locked(data)
+        return added, list(favs)

@@ -38,7 +38,7 @@ def pull_all_from_gist(data_dir: Path) -> dict[str, bool]:
         resp = requests.get(
             GIST_API.format(gist_id=gist_id),
             headers=_headers(),
-            timeout=10,
+            timeout=(4, 6),
         )
         resp.raise_for_status()
         files = resp.json().get("files") or {}
@@ -74,7 +74,7 @@ def _patch_gist(files_map: dict[str, str]) -> bool:
             GIST_API.format(gist_id=gist_id),
             headers=_headers(),
             json=payload,
-            timeout=10,
+            timeout=(4, 6),
         )
         resp.raise_for_status()
         return True

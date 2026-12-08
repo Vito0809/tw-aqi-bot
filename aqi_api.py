@@ -1,6 +1,7 @@
 import html
 import math
 import os
+import threading
 import time
 
 import requests
@@ -19,6 +20,7 @@ REGIONS = {
 }
 
 _CACHE = {"ts": 0.0, "data": [], "stale": False}
+_CACHE_LOCK = threading.Lock()
 CACHE_TTL = 60
 STALE_MAX_AGE = 3 * 3600
 
@@ -77,9 +79,10 @@ def get_cache_info() -> dict:
 
 
 def clear_cache() -> None:
-    _CACHE["ts"] = 0.0
-    _CACHE["data"] = []
-    _CACHE["stale"] = False
+    with _CACHE_LOCK:
+        _CACHE["ts"] = 0.0
+        _CACHE["data"] = []
+        _CACHE["stale"] = False
 
 
 def fetch_all(force: bool = False) -> list[dict]:
@@ -90,32 +93,38 @@ def fetch_all(force: bool = False) -> list[dict]:
     if not API_KEY:
         raise RuntimeError("找不到 MOENV_API_KEY，請檢查 .env 檔")
 
-    last_err = None
-    for attempt in range(2):
-        try:
-            resp = requests.get(
-                API_URL,
-                params={"api_key": API_KEY, "format": "JSON", "limit": 1000},
-                timeout=(4, 8),
-            )
-            resp.raise_for_status()
-            raw = resp.json()
-            records = raw["records"] if isinstance(raw, dict) else raw
-            parsed = [_parse_record(r) for r in records]
-            if parsed:
-                _CACHE["ts"] = time.time()
-                _CACHE["data"] = parsed
-                _CACHE["stale"] = False
-                return parsed
-        except (requests.RequestException, ValueError) as exc:
-            last_err = exc
-            if attempt == 0:
-                time.sleep(0.8)
+    with _CACHE_LOCK:
+        now = time.time()
+        if not force and _CACHE["data"] and (now - _CACHE["ts"] < CACHE_TTL):
+            _CACHE["stale"] = False
+            return _CACHE["data"]
 
-    if _CACHE["data"] and (now - _CACHE["ts"] < STALE_MAX_AGE):
-        _CACHE["stale"] = True
-        return _CACHE["data"]
-    raise last_err or requests.Timeout("環境部 API 回應逾時")
+        last_err = None
+        for attempt in range(2):
+            try:
+                resp = requests.get(
+                    API_URL,
+                    params={"api_key": API_KEY, "format": "JSON", "limit": 1000},
+                    timeout=(4, 8),
+                )
+                resp.raise_for_status()
+                raw = resp.json()
+                records = raw["records"] if isinstance(raw, dict) else raw
+                parsed = [_parse_record(r) for r in records]
+                if parsed:
+                    _CACHE["ts"] = time.time()
+                    _CACHE["data"] = parsed
+                    _CACHE["stale"] = False
+                    return parsed
+            except (requests.RequestException, ValueError) as exc:
+                last_err = exc
+                if attempt == 0:
+                    time.sleep(0.8)
+
+        if _CACHE["data"] and (now - _CACHE["ts"] < STALE_MAX_AGE):
+            _CACHE["stale"] = True
+            return _CACHE["data"]
+        raise last_err or requests.Timeout("環境部 API 回應逾時")
 
 
 def normalize_county(name: str) -> str:

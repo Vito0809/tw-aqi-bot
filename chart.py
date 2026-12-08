@@ -1,4 +1,6 @@
+import functools
 import io
+import threading
 
 import matplotlib
 
@@ -20,6 +22,19 @@ CARD = "#1e293b"
 TEXT = "#f8fafc"
 MUTED = "#94a3b8"
 GRID = "#334155"
+
+_PLOT_LOCK = threading.Lock()
+
+
+def _locked_plot(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _PLOT_LOCK:
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                plt.close("all")
+    return wrapper
 
 
 def _aqi_color(aqi):
@@ -62,6 +77,7 @@ def _short_site_label(s: dict) -> str:
     return name if name.startswith(c2) else f"{c2}·{name}"
 
 
+@_locked_plot
 def make_comparison_chart(sites: list[dict], all_sites: list[dict], custom_title: str = None) -> io.BytesIO:
     avg_aqi = _avg([s["aqi"] for s in all_sites])
     avg_pm = _avg([s["pm25"] for s in all_sites])
@@ -160,6 +176,7 @@ def make_comparison_chart(sites: list[dict], all_sites: list[dict], custom_title
     return buf
 
 
+@_locked_plot
 def make_ranking_chart(all_sites: list[dict]) -> io.BytesIO:
     valid = sorted([s for s in all_sites if s["aqi"] is not None], key=lambda x: x["aqi"])
     best5 = valid[:5]
@@ -197,6 +214,7 @@ def make_ranking_chart(all_sites: list[dict]) -> io.BytesIO:
     return buf
 
 
+@_locked_plot
 def make_compare_chart(sites_a: list[dict], sites_b: list[dict]) -> io.BytesIO:
     ca, cb = sites_a[0]["county"], sites_b[0]["county"]
     pubtime = sites_a[0].get("publishtime") or ""
@@ -242,6 +260,7 @@ def make_compare_chart(sites_a: list[dict], sites_b: list[dict]) -> io.BytesIO:
     return buf
 
 
+@_locked_plot
 def make_overview_chart(all_sites: list[dict]) -> io.BytesIO:
     rows = get_county_summary(all_sites)
     avg_tw = _avg([r["aqi"] for r in rows])
@@ -280,6 +299,7 @@ def make_overview_chart(all_sites: list[dict]) -> io.BytesIO:
     return buf
 
 
+@_locked_plot
 def make_stats_chart(summary: dict) -> io.BytesIO:
     top_counties = summary.get("top_counties") or []
     date_tw = summary.get("date_tw", "")
@@ -364,6 +384,7 @@ def make_stats_chart(summary: dict) -> io.BytesIO:
     return buf
 
 
+@_locked_plot
 def make_trend_chart(trend: list[dict], summary: dict) -> io.BytesIO:
     dates = [r["date"] for r in trend]
     queries = [r["queries"] for r in trend]
@@ -430,6 +451,7 @@ def make_trend_chart(trend: list[dict], summary: dict) -> io.BytesIO:
     return buf
 
 
+@_locked_plot
 def make_pollutant_chart(
     pol_key: str,
     all_sites: list[dict],

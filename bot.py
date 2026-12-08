@@ -103,10 +103,18 @@ _maintenance_msg = "🔧 系統例行維護中，請稍後再試！"
 _pending_broadcasts: dict[int, str] = {}
 _pending_pollutant_gps: dict[int, str] = {}
 _notify_drafts: dict[int, dict] = {}
-_scheduler_started = False
+_bg_tasks: set[asyncio.Task] = set()
+_scheduler_task: asyncio.Task | None = None
 _bot_app: Application | None = None
 _bot_ready = False
 _conflict_streak = 0
+
+
+def _spawn_bg(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
+    return task
 
 
 def _format_uptime(seconds: float) -> str:
@@ -136,7 +144,7 @@ def _track_query(user_id: int | None, county: str | None = None, counties: list[
     if user_id is None:
         return
     try:
-        asyncio.create_task(asyncio.to_thread(record_query, user_id, county, counties))
+        _spawn_bg(asyncio.to_thread(record_query, user_id, county, counties))
     except RuntimeError:
         record_query(user_id, county=county, counties=counties)
 
@@ -1753,12 +1761,11 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def post_init(app: Application):
-    global _bot_ready, _conflict_streak, _scheduler_started
+    global _bot_ready, _conflict_streak, _scheduler_task
     _bot_ready = True
     _conflict_streak = 0
-    if not _scheduler_started:
-        _scheduler_started = True
-        asyncio.create_task(_schedule_loop(app))
+    if _scheduler_task is None or _scheduler_task.done():
+        _scheduler_task = asyncio.create_task(_schedule_loop(app))
     await app.bot.set_my_commands([
         BotCommand("start", "開啟互動主選單與功能介紹"),
         BotCommand("pollutant", "依指定污染物查詢（PM2.5/PM10/O3/NO2/SO2/CO）"),
@@ -1928,6 +1935,8 @@ async def _run_webhook(app: Application, base_url: str, port: int) -> None:
                 await asyncio.sleep(3)
 
         await stop_event.wait()
+        if _scheduler_task is not None and not _scheduler_task.done():
+            _scheduler_task.cancel()
         await asyncio.to_thread(flush_now)
         await app.stop()
     http_server.stop()

@@ -74,6 +74,21 @@ def _extract_aqi_context(question: str) -> str:
     pub = all_sites[0].get("publishtime", "")
     lines = [f"環境部即時資料時間：{pub}"]
 
+    matched_sites = [
+        s for s in all_sites
+        if s.get("sitename") and normalize_county(s["sitename"]) in norm_q
+    ]
+    if matched_sites:
+        for s in matched_sites[:3]:
+            aqi = s["aqi"] if s.get("aqi") is not None else "無"
+            pm25 = s["pm25"] if s.get("pm25") is not None else "無"
+            pm10 = s["pm10"] if s.get("pm10") is not None else "無"
+            o3 = s["o3"] if s.get("o3") is not None else "無"
+            lines.append(
+                f"測站「{s['sitename']}」（{s['county']}）：AQI {aqi}（{s.get('status', '無資料')}）、"
+                f"PM2.5 {pm25} μg/m³、PM10 {pm10} μg/m³、O3 {o3} ppb"
+            )
+
     if matched_counties:
         for county in matched_counties[:2]:
             sites = [s for s in all_sites if s["county"] == county]
@@ -85,8 +100,14 @@ def _extract_aqi_context(question: str) -> str:
             avg_aqi = round(sum(aqis) / len(aqis), 1) if aqis else "無"
             avg_pm = round(sum(pms) / len(pms), 1) if pms else "無"
             avg_o3 = round(sum(o3s) / len(o3s), 1) if o3s else "無"
-            lines.append(f"{county}：平均 AQI {avg_aqi}、PM2.5 {avg_pm} μg/m³、O3 {avg_o3} ppb（共 {len(sites)} 站）")
-    else:
+            site_names = "、".join(s["sitename"] for s in sites if s.get("sitename"))
+            lines.append(
+                f"{county}：平均 AQI {avg_aqi}、PM2.5 {avg_pm} μg/m³、O3 {avg_o3} ppb"
+                f"（共 {len(sites)} 站：{site_names}）"
+            )
+
+    if not matched_sites and not matched_counties:
+        lines.append("比對結果：未在環境部現有 22 縣市與 84 座測站中找到提問中的特定地名。")
         rows = get_county_summary(all_sites)
         if rows:
             avg_tw = round(sum(r["aqi"] for r in rows) / len(rows), 1)
@@ -120,7 +141,10 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
         "3. 你沒有連網搜尋功能。除了下方明確附上的「即時空品參考」外，凡是詢問任何即時／最新資訊"
         "（例如天氣、氣溫、降雨、新聞、股價、匯率、比分、時刻表、最新活動等），"
         "一律直接且誠實回答「我無法查詢即時資訊，做不到」，不要猜測、不要編造，也不要硬轉移到空氣品質。\n"
-        "4. 若下方有提供「即時空品參考」，請嚴格依據該數據回答空品問題，不要捏造數字。"
+        "4. 空品問題規則：若下方有對應縣市或測站的即時數據，請嚴格依據數據回答，不要捏造數字；"
+        "若使用者問的是某個特定地名／鄉鎮的空氣品質，但下方資料中沒有該地名對應的測站或縣市數據，"
+        "請直接明確回答「目前環境部在［該地名］沒有設置測站，無法提供該地即時空品數據」"
+        "（不要用全臺平均敷衍，可簡短建議改查所屬縣市或傳送 GPS 定位找最近測站）。"
     )
     if aqi_ctx:
         system_prompt += f"\n\n[即時空品參考]\n{aqi_ctx}"

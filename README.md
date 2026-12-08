@@ -40,6 +40,7 @@ tw-aqi-bot/
 ├── scheduler.py      # 每週定時通知排程
 ├── cloud_sync.py     # GitHub Secret Gist 自動備份還原
 ├── ai_chat.py        # 開源大模型（OpenAI 相容 API）對話模組
+├── monitor.py        # 背景健康巡檢與 Telegram／Email 異常告警
 ├── test_stats.py     # 單元測試
 ├── PYTHON_SYNTAX.md  # 專案使用的 Python 語法一覽
 ├── requirements.txt  # Python 套件清單

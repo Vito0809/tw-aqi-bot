@@ -87,3 +87,4 @@ tw-aqi-bot/
 - **Telegram BotFather / Bot API**：[@BotFather](https://t.me/BotFather)（申請與管理機器人 Token）與 [Telegram Bot API](https://core.telegram.org/bots/api)（機器人介面與 Webhook 串接）
 - **Render**：[Render](https://render.com/)（雲端 Docker 容器部署與 HTTPS 託管）
 - **UptimeRobot**：[UptimeRobot](https://uptimerobot.com/)（定時健康檢查與防休眠監控）
+- **專案語法對照**：[PYTHON_SYNTAX.md](PYTHON_SYNTAX.md)（整理本專案使用的 Python 語法與用途，供閱讀原始碼與自行架設參考）

@@ -150,9 +150,62 @@ def main_menu_inline() -> InlineKeyboardMarkup:
             InlineKeyboardButton("⚔️ 雙城空品 PK", callback_data="pk_pick1"),
         ],
         [
-            InlineKeyboardButton("🧪 依污染物查詢（PM2.5 / O₃ / NO₂…）", callback_data="pol_menu"),
+            InlineKeyboardButton("🧪 依污染物查詢", callback_data="pol_menu"),
+            InlineKeyboardButton("📖 空品分級小百科", callback_data="guide:aqi"),
         ],
     ])
+
+
+def guide_tabs_inline(active: str = "aqi") -> InlineKeyboardMarkup:
+    tabs = [
+        ("aqi", "🎨 AQI 6 級標準"),
+        ("pollutants", "🧪 6 大污染物"),
+        ("tips", "😷 防護與口罩"),
+    ]
+    tab_row = [
+        InlineKeyboardButton(f"✓ {label}" if key == active else label, callback_data=f"guide:{key}")
+        for key, label in tabs
+    ]
+    return InlineKeyboardMarkup([
+        tab_row,
+        [
+            InlineKeyboardButton("🧪 馬上查污染物", callback_data="pol_menu"),
+            InlineKeyboardButton("🏠 主選單", callback_data="menu"),
+        ],
+    ])
+
+
+def _format_guide_html(tab: str) -> str:
+    if tab == "pollutants":
+        lines = [
+            f"• <b>{m['name']}</b>（<code>{m['unit']}</code>）\n  {m['desc']}"
+            for m in POLLUTANTS.values()
+        ]
+        return (
+            "🧪 <b>6 大空氣污染物小百科</b>\n"
+            "<blockquote>" + "\n".join(lines) + "</blockquote>"
+        )
+    if tab == "tips":
+        return (
+            "😷 <b>空品防護與生活建議</b>\n"
+            "<blockquote>"
+            "• <b>何時戴口罩</b>：AQI 超過 100 或 PM2.5 超過 35 μg/m³ 時，建議外出配戴貼合臉部的醫療口罩或 N95 口罩。\n"
+            "• <b>臭氧（O₃）特別提醒</b>：晴朗高溫的下午 13:00–17:00 臭氧最容易升高，且一般口罩無法過濾氣態臭氧，建議避開午後劇烈戶外運動。\n"
+            "• <b>開窗與清淨機</b>：AQI ≤ 50 且有微風時適合開窗換氣；AQI > 100 建議關閉迎風面門窗並開啟空氣清淨機。\n"
+            "• <b>陽台曬衣</b>：PM10 揚塵或 PM2.5 偏高時，室外衣物容易沾附微粒，建議改放室內除濕晾乾。"
+            "</blockquote>"
+        )
+    return (
+        "🎨 <b>環境部官方 AQI 6 級標準</b>\n"
+        "<blockquote>"
+        "🟢 <b>0–50 良好</b>：空氣品質令人滿意，幾乎無污染風險，適合所有戶外活動。\n"
+        "🟡 <b>51–100 普通</b>：一般民眾可正常活動；極敏感族群建議留意身體狀況。\n"
+        "🟠 <b>101–150 對敏感族群不健康</b>：兒童、長輩、過敏或心肺患者應減少長時間劇烈戶外活動，外出建議戴口罩。\n"
+        "🔴 <b>151–200 對所有族群不健康</b>：一般大眾也可能感到不適，建議減少外出、配戴密合口罩並關窗。\n"
+        "🟣 <b>201–300 非常不健康</b>：健康警報，建議停止戶外運動並待在室內開清淨機。\n"
+        "🟤 <b>301–500 危害</b>：緊急狀況，全體民眾應避免外出。"
+        "</blockquote>"
+    )
 
 
 def pollutant_menu_inline(
@@ -801,12 +854,23 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• /overview — 全臺 22 縣市平均 AQI 總覽長條圖\n"
         "• /rank — 全臺空氣最佳／最差 Top 5 紅黑榜\n"
         "• /fav — 查看我的關注縣市總覽\n"
+        "• /guide — 空品分級標準、6 大污染物與防護小百科\n"
         "• /privacy — 查看隱私權與資料安全說明\n"
         "• 傳送 GPS 定位 — 自動找離你最近的 3 座官方測站"
         "</blockquote>"
         "ℹ️ 資料來源：環境部環境資料開放平臺 <code>aqx_p_432</code>（全臺 84 座國家級測站，每小時更新）。"
     )
     await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=main_menu_inline())
+
+
+async def guide_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await _check_maintenance(update.message, update.effective_user.id):
+        return
+    await update.message.reply_text(
+        _format_guide_html("aqi"),
+        parse_mode=ParseMode.HTML,
+        reply_markup=guide_tabs_inline("aqi"),
+    )
 
 
 async def privacy_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1179,6 +1243,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_rank(q.message, user_id)
     elif data == "overview":
         await send_overview(q.message, user_id)
+    elif data.startswith("guide:"):
+        tab = data.split(":", 1)[1]
+        if tab not in ("aqi", "pollutants", "tips"):
+            tab = "aqi"
+        await _edit_or_reply(q.message, _format_guide_html(tab), guide_tabs_inline(tab))
     elif data == "pol_menu":
         await _edit_or_reply(
             q.message,
@@ -1408,6 +1477,7 @@ async def post_init(app: Application):
         BotCommand("rank", "全臺即時空氣品質紅黑榜 Top 5"),
         BotCommand("compare", "雙城空品 PK（支援互動選單）"),
         BotCommand("fav", "我的關注縣市即時總覽"),
+        BotCommand("guide", "空品 6 級標準與污染物小百科"),
         BotCommand("privacy", "隱私權與資料安全說明"),
         BotCommand("help", "查看指令與進階玩法"),
     ])
@@ -1474,6 +1544,7 @@ def _build_application(use_webhook: bool) -> Application:
     app = builder.build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("guide", guide_cmd))
     app.add_handler(CommandHandler("privacy", privacy_cmd))
     app.add_handler(CommandHandler("rank", rank_cmd))
     app.add_handler(CommandHandler("overview", overview_cmd))

@@ -12,6 +12,7 @@
 - 依即時空品與風速提供運動、曬衣、過敏、開窗等生活建議
 - 全臺 22 縣市平均總覽（`/overview`）、紅黑榜（`/rank`）、個人關注清單（`/fav`）
 - 支援自訂每週固定星期與時間的自動空品推播通知（`/notify`）
+- 內建開源大模型 AI 問答與連續對話功能（`/ask`、`/chat`，結合即時環境部空品數據）
 - 內建空品分級標準、6 大污染物與防護建議小百科（`/guide`）
 - 管理員統計與維護工具（`/admin`、`/stats`、`/trend`、`/export_stats`、`/restart` 等，需設定 `ADMIN_USER_ID`）
 
@@ -38,6 +39,7 @@ tw-aqi-bot/
 ├── stats.py          # 管理員匿名使用統計
 ├── scheduler.py      # 每週定時通知排程
 ├── cloud_sync.py     # GitHub Secret Gist 自動備份還原
+├── ai_chat.py        # 開源大模型（OpenAI 相容 API）對話模組
 ├── test_stats.py     # 單元測試
 ├── PYTHON_SYNTAX.md  # 專案使用的 Python 語法一覽
 ├── requirements.txt  # Python 套件清單

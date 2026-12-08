@@ -63,6 +63,7 @@ from chart import (
     make_stats_chart,
     make_trend_chart,
 )
+from ai_chat import ask_llm, clear_history, get_llm_model, is_llm_enabled
 from cloud_sync import flush_now, is_cloud_sync_enabled, pull_all_from_gist
 from scheduler import (
     DAY_NAMES,
@@ -103,6 +104,7 @@ _maintenance_msg = "🔧 系統例行維護中，請稍後再試！"
 _pending_broadcasts: dict[int, str] = {}
 _pending_pollutant_gps: dict[int, str] = {}
 _notify_drafts: dict[int, dict] = {}
+_ai_chat_users: set[int] = set()
 _bg_tasks: set[asyncio.Task] = set()
 _scheduler_task: asyncio.Task | None = None
 _bot_app: Application | None = None
@@ -177,6 +179,16 @@ def main_menu_inline() -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton("⏰ 設定每週定時通知", callback_data="ntf:list"),
+            InlineKeyboardButton("🤖 AI 空品問答", callback_data="ai:open"),
+        ],
+    ])
+
+
+def ai_chat_inline() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🧹 清除對話記憶", callback_data="ai:clear"),
+            InlineKeyboardButton("🚪 退出 AI 對話", callback_data="ai:exit"),
         ],
     ])
 
@@ -831,6 +843,7 @@ async def send_health(target_msg):
     env_admin = f"✅ ({admin_count} 人)" if admin_count else "❌"
     env_data_dir = f"<code>{html.escape(str(data_dir))}</code>"
     gist_txt = "✅ 已啟用（重啟自動還原）" if is_cloud_sync_enabled() else "⚪ 未設定"
+    llm_txt = f"✅ 已啟用（<code>{html.escape(get_llm_model())}</code>）" if is_llm_enabled() else "⚪ 未設定"
     sched_cnt = get_total_schedule_count()
     sched_engine = "✅ 運行中" if (_scheduler_task is not None and not _scheduler_task.done()) else "❌ 未啟動"
     mode_txt = "⚡ Webhook（自動喚醒／零衝突）" if _get_webhook_url() else "🔄 Polling"
@@ -851,10 +864,11 @@ async def send_health(target_msg):
         f"• 上次拉取：{age_txt}（TTL {cache['ttl_sec']} 秒）\n"
         f"• 資料發布時間：<code>{html.escape(cache['publishtime'] or '無')}</code>"
         "</blockquote>\n"
-        "💾 <b>環境、雲端備份與排程檢查</b>\n"
+        "💾 <b>環境、雲端備份與模組檢查</b>\n"
         "<blockquote>"
         f"• 環境變數：MOENV {env_moenv} ｜ TG {env_tg} ｜ ADMIN {env_admin}\n"
         f"• 雲端同步（Gist）：{gist_txt}\n"
+        f"• 開源大模型（AI）：{llm_txt}\n"
         f"• 定時排程引擎：{sched_engine}（啟用中 <b>{sched_cnt}</b> 組）\n"
         f"• 資料目錄：{env_data_dir}（{'✅ 可寫入' if writable else '❌ 不可寫入'}）"
         "</blockquote>"
@@ -985,6 +999,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• /rank — 全臺空氣最佳／最差 Top 5 紅黑榜\n"
         "• /fav — 查看我的關注縣市總覽\n"
         "• /notify — 設定每週固定時間自動推播空品通知\n"
+        "• /ask 問題 — 向開源 AI 大模型提問（結合即時空品數據）\n"
+        "• /chat — 開啟或退出 AI 連續對話模式\n"
         "• /guide — 空品分級標準、6 大污染物與防護小百科\n"
         "• /privacy — 查看隱私權與資料安全說明\n"
         "• 傳送 GPS 定位 — 自動找離你最近的 3 座官方測站"
@@ -1013,6 +1029,58 @@ async def notify_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _format_notify_list_html(user_id),
         parse_mode=ParseMode.HTML,
         reply_markup=notify_list_inline(user_id),
+    )
+
+
+async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if await _check_maintenance(update.message, user_id):
+        return
+    raw_text = update.message.text or ""
+    parts = raw_text.split(None, 1)
+    if len(parts) < 2 or not parts[1].strip():
+        await update.message.reply_text(
+            "🤖 <b>AI 空品問答（開源大模型）</b>\n"
+            "• 單次提問：<code>/ask 今天台中適合戶外慢跑嗎？</code>\n"
+            "• 連續對話：輸入 /chat 或點下方按鈕進入對話模式",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("💬 進入 AI 連續對話模式", callback_data="ai:open")],
+                [InlineKeyboardButton("🏠 主選單", callback_data="menu")],
+            ]),
+        )
+        return
+    question = parts[1].strip()
+    await update.message.chat.send_action(ChatAction.TYPING)
+    reply = await asyncio.to_thread(ask_llm, user_id, question, True)
+    _track_query(user_id)
+    await update.message.reply_text(
+        f"🤖 <b>AI 回覆</b>\n{html.escape(reply)}",
+        parse_mode=ParseMode.HTML,
+        reply_markup=ai_chat_inline(),
+    )
+
+
+async def chat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if await _check_maintenance(update.message, user_id):
+        return
+    if user_id in _ai_chat_users:
+        _ai_chat_users.discard(user_id)
+        await update.message.reply_text(
+            "🚪 已退出 AI 連續對話模式，現在直接輸入縣市名稱即可查詢即時空品。",
+            reply_markup=main_menu_inline(),
+        )
+        return
+    if not is_llm_enabled():
+        await update.message.reply_text("⚠️ 目前尚未設定開源大模型金鑰（LLM_API_KEY），暫時無法啟用 AI 對話。")
+        return
+    _ai_chat_users.add(user_id)
+    await update.message.reply_text(
+        f"🤖 <b>已進入 AI 連續對話模式</b>（模型：<code>{html.escape(get_llm_model())}</code>）\n"
+        "直接打字就能提問（會自動參考即時環境部空品數據），隨時可點下方按鈕退出：",
+        parse_mode=ParseMode.HTML,
+        reply_markup=ai_chat_inline(),
     )
 
 
@@ -1392,6 +1460,25 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if tab not in ("aqi", "pollutants", "tips"):
             tab = "aqi"
         await _edit_or_reply(q.message, _format_guide_html(tab), guide_tabs_inline(tab))
+    elif data.startswith("ai:"):
+        act = data.split(":", 1)[1]
+        if act == "open":
+            if not is_llm_enabled():
+                await q.message.reply_text("⚠️ 目前尚未設定開源大模型金鑰（LLM_API_KEY），暫時無法啟用 AI 對話。")
+                return
+            _ai_chat_users.add(user_id)
+            await q.message.reply_text(
+                f"🤖 <b>已進入 AI 連續對話模式</b>（模型：<code>{html.escape(get_llm_model())}</code>）\n"
+                "直接打字就能提問（會自動參考即時環境部空品數據），隨時可點下方按鈕退出：",
+                parse_mode=ParseMode.HTML,
+                reply_markup=ai_chat_inline(),
+            )
+        elif act == "clear":
+            clear_history(user_id)
+            await q.message.reply_text("🧹 已清除你的 AI 對話記憶（不影響其他功能）。", reply_markup=ai_chat_inline())
+        elif act == "exit":
+            _ai_chat_users.discard(user_id)
+            await q.message.reply_text("🚪 已退出 AI 連續對話模式，回到正常空品查詢。", reply_markup=main_menu_inline())
     elif data.startswith("ntf:"):
         parts = data.split(":", 2)
         act = parts[1]
@@ -1676,6 +1763,17 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if user_id in _ai_chat_users:
+        await update.message.chat.send_action(ChatAction.TYPING)
+        reply = await asyncio.to_thread(ask_llm, user_id, text, True)
+        _track_query(user_id)
+        await update.message.reply_text(
+            f"🤖 <b>AI 回覆</b>\n{html.escape(reply)}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=ai_chat_inline(),
+        )
+        return
+
     pol_key = normalize_pollutant(text)
     if pol_key:
         meta = POLLUTANTS[pol_key]
@@ -1771,6 +1869,8 @@ async def post_init(app: Application):
         BotCommand("start", "開啟互動主選單與功能介紹"),
         BotCommand("pollutant", "依指定污染物查詢（PM2.5/PM10/O3/NO2/SO2/CO）"),
         BotCommand("notify", "設定每週固定時間自動推播空品通知"),
+        BotCommand("ask", "向開源 AI 大模型提問（結合即時空品）"),
+        BotCommand("chat", "開啟或退出 AI 連續對話模式"),
         BotCommand("overview", "全臺 22 縣市平均 AQI 總覽圖"),
         BotCommand("rank", "全臺即時空氣品質紅黑榜 Top 5"),
         BotCommand("compare", "雙城空品 PK（支援互動選單）"),
@@ -1844,6 +1944,8 @@ def _build_application(use_webhook: bool) -> Application:
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("guide", guide_cmd))
     app.add_handler(CommandHandler("notify", notify_cmd))
+    app.add_handler(CommandHandler("ask", ask_cmd))
+    app.add_handler(CommandHandler("chat", chat_cmd))
     app.add_handler(CommandHandler("privacy", privacy_cmd))
     app.add_handler(CommandHandler("rank", rank_cmd))
     app.add_handler(CommandHandler("overview", overview_cmd))

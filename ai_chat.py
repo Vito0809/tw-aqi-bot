@@ -1,0 +1,139 @@
+import logging
+import os
+import threading
+import time
+
+import requests
+
+from aqi_api import REGIONS, fetch_all, get_county_summary, normalize_county
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
+DEFAULT_MODEL = "llama-3.3-70b-versatile"
+COOLDOWN_SEC = 4.0
+MAX_HISTORY_TURNS = 6
+MAX_USERS_IN_MEM = 200
+
+_lock = threading.Lock()
+_histories: dict[int, list[dict[str, str]]] = {}
+_last_call: dict[int, float] = {}
+
+_ALL_COUNTIES = [c for _, counties in REGIONS.values() for c in counties]
+
+
+def is_llm_enabled() -> bool:
+    return bool(os.getenv("LLM_API_KEY", "").strip())
+
+
+def get_llm_model() -> str:
+    return os.getenv("LLM_MODEL", "").strip() or DEFAULT_MODEL
+
+
+def get_llm_base_url() -> str:
+    return (os.getenv("LLM_BASE_URL", "").strip() or DEFAULT_BASE_URL).rstrip("/")
+
+
+def clear_history(user_id: int) -> None:
+    with _lock:
+        _histories.pop(user_id, None)
+
+
+def _extract_aqi_context(question: str) -> str:
+    norm_q = normalize_county(question)
+    matched_counties = [c for c in _ALL_COUNTIES if c[:2] in norm_q or c in norm_q]
+    try:
+        all_sites = fetch_all()
+    except Exception:
+        return "（目前暫時無法取得環境部即時空品資料）"
+    if not all_sites:
+        return ""
+
+    pub = all_sites[0].get("publishtime", "")
+    lines = [f"環境部即時資料時間：{pub}"]
+
+    if matched_counties:
+        for county in matched_counties[:2]:
+            sites = [s for s in all_sites if s["county"] == county]
+            if not sites:
+                continue
+            aqis = [s["aqi"] for s in sites if s.get("aqi") is not None]
+            pms = [s["pm25"] for s in sites if s.get("pm25") is not None]
+            o3s = [s["o3"] for s in sites if s.get("o3") is not None]
+            avg_aqi = round(sum(aqis) / len(aqis), 1) if aqis else "無"
+            avg_pm = round(sum(pms) / len(pms), 1) if pms else "無"
+            avg_o3 = round(sum(o3s) / len(o3s), 1) if o3s else "無"
+            lines.append(f"{county}：平均 AQI {avg_aqi}、PM2.5 {avg_pm} μg/m³、O3 {avg_o3} ppb（共 {len(sites)} 站）")
+    else:
+        rows = get_county_summary(all_sites)
+        if rows:
+            avg_tw = round(sum(r["aqi"] for r in rows) / len(rows), 1)
+            lines.append(f"全臺平均 AQI：{avg_tw}；最佳：{rows[-1]['county']}({rows[-1]['aqi']})；最高：{rows[0]['county']}({rows[0]['aqi']})")
+
+    return "\n".join(lines)
+
+
+def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
+    api_key = os.getenv("LLM_API_KEY", "").strip()
+    if not api_key:
+        return "尚未設定開源大模型金鑰（LLM_API_KEY），請管理員於雲端環境變數設定後再試。"
+
+    now = time.monotonic()
+    with _lock:
+        prev = _last_call.get(user_id, 0.0)
+        if now - prev < COOLDOWN_SEC:
+            wait = round(COOLDOWN_SEC - (now - prev), 1)
+            return f"⏳ 請稍候 {wait} 秒再提問。"
+        _last_call[user_id] = now
+        if len(_histories) > MAX_USERS_IN_MEM:
+            _histories.clear()
+        history = list(_histories.get(user_id, [])) if keep_history else []
+
+    aqi_ctx = _extract_aqi_context(question)
+    system_prompt = (
+        "你是臺灣空氣品質查詢 Telegram 機器人的 AI 助手，請使用自然、簡潔的繁體中文回答。"
+        "如果使用者詢問天氣空品、運動、曬衣、過敏或防護建議，請優先依據以下即時環境部數據回答，不要編造數字；"
+        "回覆控制在 250 字以內，語氣親切清楚。\n\n"
+        f"[即時空品參考]\n{aqi_ctx}"
+    )
+
+    messages = [{"role": "system", "content": system_prompt}]
+    messages.extend(history[-(MAX_HISTORY_TURNS * 2):])
+    messages.append({"role": "user", "content": question[:800]})
+
+    url = f"{get_llm_base_url()}/chat/completions"
+    payload = {
+        "model": get_llm_model(),
+        "messages": messages,
+        "temperature": 0.6,
+        "max_tokens": 512,
+    }
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+    try:
+        resp = requests.post(url, headers=headers, json=payload, timeout=(4, 20))
+        if resp.status_code == 429:
+            return "⚠️ 目前模型免費額度忙碌中，請過幾秒再試。"
+        resp.raise_for_status()
+        data = resp.json()
+        reply = (data["choices"][0]["message"]["content"] or "").strip()
+        if not reply:
+            return "⚠️ 模型回傳空白內容，請換個方式再問一次。"
+    except requests.Timeout:
+        return "⚠️ AI 模型回應逾時，請稍後再試。"
+    except Exception as exc:
+        logger.warning("呼叫開源大模型失敗：%s", exc)
+        return "⚠️ 目前無法連線到 AI 模型服務，請稍後再試。"
+
+    if keep_history:
+        with _lock:
+            hist = _histories.setdefault(user_id, [])
+            hist.append({"role": "user", "content": question[:800]})
+            hist.append({"role": "assistant", "content": reply[:1000]})
+            if len(hist) > MAX_HISTORY_TURNS * 2:
+                _histories[user_id] = hist[-(MAX_HISTORY_TURNS * 2):]
+
+    return reply

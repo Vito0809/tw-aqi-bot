@@ -784,6 +784,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• <b>雙城 PK 對比</b>：按鈕挑選縣市或輸入 <code>台北 vs 台中</code>\n"
         "• <b>全臺 22 縣市總覽 & 紅黑榜</b>＋<b>個人關注清單</b>"
         "</blockquote>"
+        "🔒 <i>重視您的隱私：GPS 座標僅即時算距離不留存，不紀錄姓名、帳號與對話內容（詳見 /privacy）</i>\n"
         "👇 點下方區域選單，或直接傳送定位／輸入縣市名稱："
     )
     await update.message.reply_text(welcome, parse_mode=ParseMode.HTML, reply_markup=quick_reply_keyboard())
@@ -800,9 +801,24 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• /overview — 全臺 22 縣市平均 AQI 總覽長條圖\n"
         "• /rank — 全臺空氣最佳／最差 Top 5 紅黑榜\n"
         "• /fav — 查看我的關注縣市總覽\n"
+        "• /privacy — 查看隱私權與資料安全說明\n"
         "• 傳送 GPS 定位 — 自動找離你最近的 3 座官方測站"
         "</blockquote>"
         "ℹ️ 資料來源：環境部環境資料開放平臺 <code>aqx_p_432</code>（全臺 84 座國家級測站，每小時更新）。"
+    )
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=main_menu_inline())
+
+
+async def privacy_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = (
+        "🔒 <b>隱私權與資料安全說明</b>\n"
+        "<blockquote>"
+        "• <b>不儲存個資與對話</b>：不紀錄您的姓名、Telegram 帳號、電話或任何對話文字。\n"
+        "• <b>GPS 定位不留存</b>：您傳送的位置座標僅在記憶體中即時計算最近測站距離，算完即釋放，不寫入硬碟或資料庫。\n"
+        "• <b>匿名統計原則</b>：僅紀錄匿名數字 ID 與縣市查詢次數作為系統統計與關注清單，無法對應個人身分。\n"
+        "• <b>傳輸與驗證保護</b>：全程 HTTPS 加密傳輸，Webhook 端點強制驗證官方密鑰，並完全開源供公開檢視。"
+        "</blockquote>"
+        "📂 完整原始碼：https://github.com/Vito0809/tw-aqi-bot"
     )
     await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=main_menu_inline())
 
@@ -1392,6 +1408,7 @@ async def post_init(app: Application):
         BotCommand("rank", "全臺即時空氣品質紅黑榜 Top 5"),
         BotCommand("compare", "雙城空品 PK（支援互動選單）"),
         BotCommand("fav", "我的關注縣市即時總覽"),
+        BotCommand("privacy", "隱私權與資料安全說明"),
         BotCommand("help", "查看指令與進階玩法"),
     ])
 
@@ -1457,6 +1474,7 @@ def _build_application(use_webhook: bool) -> Application:
     app = builder.build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("privacy", privacy_cmd))
     app.add_handler(CommandHandler("rank", rank_cmd))
     app.add_handler(CommandHandler("overview", overview_cmd))
     app.add_handler(CommandHandler("fav", fav_cmd))

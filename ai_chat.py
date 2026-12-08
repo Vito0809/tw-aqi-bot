@@ -101,32 +101,57 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
     messages.extend(history[-(MAX_HISTORY_TURNS * 2):])
     messages.append({"role": "user", "content": question[:800]})
 
-    url = f"{get_llm_base_url()}/chat/completions"
-    payload = {
-        "model": get_llm_model(),
-        "messages": messages,
-        "temperature": 0.6,
-        "max_tokens": 512,
-    }
+    base_url = get_llm_base_url()
+    url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+    model = get_llm_model()
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
 
-    try:
-        resp = requests.post(url, headers=headers, json=payload, timeout=(4, 20))
-        if resp.status_code == 429:
-            return "⚠️ 目前模型免費額度忙碌中，請過幾秒再試。"
-        resp.raise_for_status()
-        data = resp.json()
-        reply = (data["choices"][0]["message"]["content"] or "").strip()
-        if not reply:
-            return "⚠️ 模型回傳空白內容，請換個方式再問一次。"
-    except requests.Timeout:
-        return "⚠️ AI 模型回應逾時，請稍後再試。"
-    except Exception as exc:
-        logger.warning("呼叫開源大模型失敗：%s", exc)
-        return "⚠️ 目前無法連線到 AI 模型服務，請稍後再試。"
+    candidates = [model]
+    if base_url.startswith("https://api.groq.com") and model == DEFAULT_MODEL:
+        candidates.append("llama-3.1-8b-instant")
+
+    last_detail = ""
+    reply = ""
+    for candidate_model in candidates:
+        payload = {
+            "model": candidate_model,
+            "messages": messages,
+            "temperature": 0.6,
+            "max_tokens": 512,
+        }
+        try:
+            resp = requests.post(url, headers=headers, json=payload, timeout=(4, 20))
+            if resp.status_code == 429:
+                return "⚠️ 目前模型免費額度忙碌中（HTTP 429），請過幾秒再試。"
+            if resp.status_code == 401:
+                return "⚠️ AI 模型金鑰無效（HTTP 401），請檢查 Render 的 LLM_API_KEY 是否正確且無多餘空白。"
+            if resp.status_code in (400, 404):
+                err_msg = ""
+                try:
+                    err_msg = resp.json().get("error", {}).get("message", "")
+                except Exception:
+                    err_msg = resp.text[:160]
+                last_detail = f"HTTP {resp.status_code}: {err_msg}"
+                logger.warning("模型 %s 呼叫失敗（%s）", candidate_model, last_detail)
+                continue
+            resp.raise_for_status()
+            data = resp.json()
+            reply = (data["choices"][0]["message"]["content"] or "").strip()
+            if reply:
+                break
+        except requests.Timeout:
+            return "⚠️ AI 模型回應逾時，請稍後再試。"
+        except Exception as exc:
+            last_detail = str(exc)
+            logger.warning("呼叫開源大模型失敗：%s", exc)
+            break
+
+    if not reply:
+        detail_hint = f"（{last_detail[:120]}）" if last_detail else ""
+        return f"⚠️ 無法連線到 AI 模型服務{detail_hint}，請確認 Render 的 LLM_API_KEY 與 LLM_MODEL 設定。"
 
     if keep_history:
         with _lock:

@@ -10,7 +10,13 @@ from aqi_api import REGIONS, fetch_all, get_county_summary, normalize_county
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
-DEFAULT_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_MODEL = "openai/gpt-oss-120b"
+GROQ_FALLBACK_MODELS = [
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+]
 COOLDOWN_SEC = 4.0
 MAX_HISTORY_TURNS = 6
 MAX_USERS_IN_MEM = 200
@@ -110,8 +116,10 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
     }
 
     candidates = [model]
-    if base_url.startswith("https://api.groq.com") and model == DEFAULT_MODEL:
-        candidates.append("llama-3.1-8b-instant")
+    if base_url.startswith("https://api.groq.com"):
+        for fb in GROQ_FALLBACK_MODELS:
+            if fb not in candidates:
+                candidates.append(fb)
 
     last_detail = ""
     reply = ""
@@ -120,7 +128,7 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
             "model": candidate_model,
             "messages": messages,
             "temperature": 0.6,
-            "max_tokens": 512,
+            "max_tokens": 1024,
         }
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=(4, 20))

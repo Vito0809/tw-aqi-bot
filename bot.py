@@ -89,7 +89,7 @@ from stats import (
     record_query,
     reset_stats,
 )
-from storage import get_favorites, toggle_favorite
+from storage import get_ai_chat_users, get_favorites, set_ai_chat_mode, toggle_favorite
 
 load_dotenv()
 TOKEN = os.getenv("TELEGRAM_TOKEN_V2") or os.getenv("TELEGRAM_TOKEN")
@@ -104,7 +104,7 @@ _maintenance_msg = "🔧 系統例行維護中，請稍後再試！"
 _pending_broadcasts: dict[int, str] = {}
 _pending_pollutant_gps: dict[int, str] = {}
 _notify_drafts: dict[int, dict] = {}
-_ai_chat_users: set[int] = set()
+_ai_chat_users: set[int] = get_ai_chat_users()
 _bg_tasks: set[asyncio.Task] = set()
 _scheduler_task: asyncio.Task | None = None
 _bot_app: Application | None = None
@@ -1054,10 +1054,13 @@ async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.chat.send_action(ChatAction.TYPING)
     reply = await asyncio.to_thread(ask_llm, user_id, question, True)
     _track_query(user_id)
+    markup = ai_chat_inline() if user_id in _ai_chat_users else InlineKeyboardMarkup(
+        [[InlineKeyboardButton("💬 進入 AI 連續對話模式", callback_data="ai:open")]]
+    )
     await update.message.reply_text(
         f"🤖 <b>AI 回覆</b>\n{html.escape(reply)}",
         parse_mode=ParseMode.HTML,
-        reply_markup=ai_chat_inline(),
+        reply_markup=markup,
     )
 
 
@@ -1067,6 +1070,7 @@ async def chat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if user_id in _ai_chat_users:
         _ai_chat_users.discard(user_id)
+        set_ai_chat_mode(user_id, False)
         await update.message.reply_text(
             "🚪 已退出 AI 連續對話模式，現在直接輸入縣市名稱即可查詢即時空品。",
             reply_markup=main_menu_inline(),
@@ -1076,6 +1080,7 @@ async def chat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("⚠️ 目前尚未設定開源大模型金鑰（LLM_API_KEY），暫時無法啟用 AI 對話。")
         return
     _ai_chat_users.add(user_id)
+    set_ai_chat_mode(user_id, True)
     await update.message.reply_text(
         f"🤖 <b>已進入 AI 連續對話模式</b>（模型：<code>{html.escape(get_llm_model())}</code>）\n"
         "直接打字就能提問（會自動參考即時環境部空品數據），隨時可點下方按鈕退出：",
@@ -1467,6 +1472,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await q.message.reply_text("⚠️ 目前尚未設定開源大模型金鑰（LLM_API_KEY），暫時無法啟用 AI 對話。")
                 return
             _ai_chat_users.add(user_id)
+            set_ai_chat_mode(user_id, True)
             await q.message.reply_text(
                 f"🤖 <b>已進入 AI 連續對話模式</b>（模型：<code>{html.escape(get_llm_model())}</code>）\n"
                 "直接打字就能提問（會自動參考即時環境部空品數據），隨時可點下方按鈕退出：",
@@ -1478,6 +1484,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("🧹 已清除你的 AI 對話記憶（不影響其他功能）。", reply_markup=ai_chat_inline())
         elif act == "exit":
             _ai_chat_users.discard(user_id)
+            set_ai_chat_mode(user_id, False)
             await q.message.reply_text("🚪 已退出 AI 連續對話模式，回到正常空品查詢。", reply_markup=main_menu_inline())
     elif data.startswith("ntf:"):
         parts = data.split(":", 2)
@@ -1746,6 +1753,17 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if user_id in _ai_chat_users:
+        await update.message.chat.send_action(ChatAction.TYPING)
+        reply = await asyncio.to_thread(ask_llm, user_id, text, True)
+        _track_query(user_id)
+        await update.message.reply_text(
+            f"🤖 <b>AI 回覆</b>\n{html.escape(reply)}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=ai_chat_inline(),
+        )
+        return
+
     if "紅黑榜" in text:
         await send_rank(update.message, user_id)
         return
@@ -1760,17 +1778,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🧪 <b>依污染物即時監測（步驟 1/3）</b>\n請先選擇要查看的 <b>污染物</b>：",
             parse_mode=ParseMode.HTML,
             reply_markup=pollutant_menu_inline(),
-        )
-        return
-
-    if user_id in _ai_chat_users:
-        await update.message.chat.send_action(ChatAction.TYPING)
-        reply = await asyncio.to_thread(ask_llm, user_id, text, True)
-        _track_query(user_id)
-        await update.message.reply_text(
-            f"🤖 <b>AI 回覆</b>\n{html.escape(reply)}",
-            parse_mode=ParseMode.HTML,
-            reply_markup=ai_chat_inline(),
         )
         return
 
@@ -1863,6 +1870,7 @@ async def post_init(app: Application):
     global _bot_ready, _conflict_streak, _scheduler_task
     _bot_ready = True
     _conflict_streak = 0
+    _ai_chat_users.update(get_ai_chat_users())
     if _scheduler_task is None or _scheduler_task.done():
         _scheduler_task = asyncio.create_task(_schedule_loop(app))
     await app.bot.set_my_commands([

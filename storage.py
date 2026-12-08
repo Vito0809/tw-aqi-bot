@@ -58,3 +58,23 @@ def toggle_favorite(user_id: int, county: str) -> tuple[bool, list[str]]:
         data[key] = favs
         _save_locked(data)
         return added, list(favs)
+
+
+_AI_KEY = "_ai_chat_users"
+
+
+def get_ai_chat_users() -> set[int]:
+    with _lock:
+        return {int(x) for x in _load_locked().get(_AI_KEY, [])}
+
+
+def set_ai_chat_mode(user_id: int, on: bool) -> None:
+    with _lock:
+        data = _load_locked()
+        users = set(data.get(_AI_KEY, []))
+        if on:
+            users.add(user_id)
+        else:
+            users.discard(user_id)
+        data[_AI_KEY] = sorted(users)
+        _save_locked(data)

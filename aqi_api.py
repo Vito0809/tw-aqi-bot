@@ -548,12 +548,33 @@ def pollutant_color(pol_key: str, val: float | None) -> str:
     return "#ef4444"
 
 
-def format_pollutant_html(pol_key: str, all_sites: list[dict], county_sites: list[dict] | None = None) -> str:
+def format_pollutant_html(
+    pol_key: str,
+    all_sites: list[dict],
+    county_sites: list[dict] | None = None,
+    station: dict | None = None,
+) -> str:
     meta = POLLUTANTS[pol_key]
     unit = meta["unit"]
     pubtime = html.escape(all_sites[0]["publishtime"]) if all_sites else ""
     tw_vals = [s[pol_key] for s in all_sites if s.get(pol_key) is not None]
     tw_avg = _avg(tw_vals)
+
+    if station is not None:
+        county = station["county"]
+        same_county = [s[pol_key] for s in all_sites if s["county"] == county and s.get(pol_key) is not None]
+        c_avg = _avg(same_county)
+        val = station.get(pol_key)
+        val_txt = f"{val:g} {unit}" if val is not None else "無資料"
+        return "\n".join([
+            f"🧪 <b>{html.escape(county)}·{html.escape(station['sitename'])} — {meta['name']}</b>",
+            f"🕒 <code>{pubtime}</code>",
+            "<blockquote>"
+            f"📍 本測站數值：<b>{val_txt}</b>（{html.escape(station['status'])}）\n"
+            f"📊 {html.escape(county)}平均：<b>{c_avg if c_avg is not None else '無'} {unit}</b>　｜　全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>\n"
+            f"ℹ️ {meta['desc']}"
+            "</blockquote>",
+        ])
 
     if county_sites:
         county = html.escape(county_sites[0]["county"])

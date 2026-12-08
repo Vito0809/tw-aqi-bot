@@ -154,23 +154,83 @@ def main_menu_inline() -> InlineKeyboardMarkup:
     ])
 
 
-def pollutant_menu_inline(county: str | None = None, active_key: str | None = None) -> InlineKeyboardMarkup:
+def pollutant_menu_inline(
+    county: str | None = None,
+    station_name: str | None = None,
+    active_key: str | None = None,
+) -> InlineKeyboardMarkup:
     keys = ["pm25", "pm10", "o3", "no2", "so2", "co"]
     rows = []
     for i in range(0, len(keys), 2):
         row = []
         for k in keys[i:i + 2]:
             label = f"✓ {POLLUTANTS[k]['name']}" if k == active_key else POLLUTANTS[k]["name"]
-            cb = f"pol_c:{k}|{county}" if county else f"pol:{k}"
+            if station_name:
+                cb = f"pol_s:{k}|{station_name}"
+            elif county:
+                cb = f"pol_c:{k}|{county}"
+            elif active_key is not None:
+                cb = f"pol_all:{k}"
+            else:
+                cb = f"pol_loc:{k}"
             row.append(InlineKeyboardButton(label, callback_data=cb))
         rows.append(row)
-    if county:
+
+    if station_name and county:
         rows.append([
+            InlineKeyboardButton("📍 換其他測站", callback_data=f"pol_cmenu:{active_key or 'pm25'}|{county}"),
+            InlineKeyboardButton(f"📊 {county} 全部測站", callback_data=f"pol_c:{active_key or 'pm25'}|{county}"),
+        ])
+    elif county:
+        rows.append([
+            InlineKeyboardButton("📍 選單一測站", callback_data=f"pol_cmenu:{active_key or 'pm25'}|{county}"),
             InlineKeyboardButton(f"📊 回 {county} 儀表板", callback_data=f"county:{county}"),
-            InlineKeyboardButton("🗺️ 看全臺排行", callback_data=f"pol:{active_key or 'pm25'}"),
+        ])
+    elif active_key is not None:
+        rows.append([
+            InlineKeyboardButton("📍 改選縣市／測站", callback_data=f"pol_loc:{active_key}"),
+            InlineKeyboardButton("🏠 主選單", callback_data="menu"),
         ])
     else:
         rows.append([InlineKeyboardButton("🏠 主選單", callback_data="menu")])
+    return InlineKeyboardMarkup(rows)
+
+
+def pollutant_region_inline(pol_key: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🏙️ 北部地區", callback_data=f"pol_r:{pol_key}|north"),
+            InlineKeyboardButton("🌤️ 中部地區", callback_data=f"pol_r:{pol_key}|central"),
+        ],
+        [
+            InlineKeyboardButton("☀️ 南部地區", callback_data=f"pol_r:{pol_key}|south"),
+            InlineKeyboardButton("🌊 東部與離島", callback_data=f"pol_r:{pol_key}|east_island"),
+        ],
+        [InlineKeyboardButton("🗺️ 直接看全臺 Top 10 排行", callback_data=f"pol_all:{pol_key}")],
+        [InlineKeyboardButton("⬅️ 重選污染物", callback_data="pol_menu")],
+    ])
+
+
+def pollutant_counties_inline(pol_key: str, rkey: str) -> InlineKeyboardMarkup:
+    _, counties = REGIONS[rkey]
+    rows = [
+        [InlineKeyboardButton(c, callback_data=f"pol_cmenu:{pol_key}|{c}") for c in counties[i:i + 3]]
+        for i in range(0, len(counties), 3)
+    ]
+    rows.append([InlineKeyboardButton("⬅️ 換其他區域", callback_data=f"pol_loc:{pol_key}")])
+    return InlineKeyboardMarkup(rows)
+
+
+def pollutant_stations_inline(pol_key: str, county: str, station_names: list[str]) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(f"📊 查看 {county} 全部測站（{len(station_names)} 站）", callback_data=f"pol_c:{pol_key}|{county}")]
+    ]
+    for i in range(0, len(station_names), 3):
+        rows.append([
+            InlineKeyboardButton(s, callback_data=f"pol_s:{pol_key}|{s}")
+            for s in station_names[i:i + 3]
+        ])
+    rows.append([InlineKeyboardButton("⬅️ 重選縣市", callback_data=f"pol_loc:{pol_key}")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -398,32 +458,55 @@ async def send_overview(target_msg, user_id: int | None = None):
     )
 
 
-async def send_pollutant(target_msg, user_id: int | None, pol_key: str, county_query: str | None = None):
+async def send_pollutant(
+    target_msg,
+    user_id: int | None,
+    pol_key: str,
+    county_query: str | None = None,
+    station_name: str | None = None,
+):
     await target_msg.chat.send_action(ChatAction.UPLOAD_PHOTO)
     try:
-        if county_query:
+        if station_name:
+            all_sites = await asyncio.to_thread(fetch_all)
+            station = next((s for s in all_sites if s["sitename"] == station_name), None)
+            if not station:
+                await target_msg.reply_text("❓ 找不到該測站，請重新選擇。", reply_markup=pollutant_region_inline(pol_key))
+                return
+            county_sites = None
+            county_name = station["county"]
+            _track_query(user_id, county=county_name)
+        elif county_query:
             county_sites, all_sites = await asyncio.to_thread(query_with_all, county_query)
             if not county_sites:
-                await target_msg.reply_text("❓ 找不到該縣市，請重新輸入或直接從選單挑選。", reply_markup=pollutant_menu_inline())
+                await target_msg.reply_text("❓ 找不到該縣市，請重新選擇。", reply_markup=pollutant_region_inline(pol_key))
                 return
-            county_name = county_sites[0]["county"]
+            if len(county_sites) == 1:
+                station = county_sites[0]
+                station_name = station["sitename"]
+                county_sites = None
+                county_name = station["county"]
+            else:
+                station = None
+                county_name = county_sites[0]["county"]
             _track_query(user_id, county=county_name)
         else:
             all_sites = await asyncio.to_thread(fetch_all)
             county_sites = None
+            station = None
             county_name = None
             _track_query(user_id)
     except requests.RequestException:
         await target_msg.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
         return
 
-    buf = await asyncio.to_thread(make_pollutant_chart, pol_key, all_sites, county_sites)
-    caption = format_pollutant_html(pol_key, all_sites, county_sites)
+    buf = await asyncio.to_thread(make_pollutant_chart, pol_key, all_sites, county_sites, station)
+    caption = format_pollutant_html(pol_key, all_sites, county_sites, station)
     await _reply_photo_safe(
         target_msg,
         buf,
         caption,
-        reply_markup=pollutant_menu_inline(county=county_name, active_key=pol_key),
+        reply_markup=pollutant_menu_inline(county=county_name, station_name=station_name, active_key=pol_key),
     )
 
 
@@ -777,7 +860,7 @@ async def pollutant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if not context.args:
         await update.message.reply_text(
-            "🧪 <b>依污染物即時監測</b>\n請選擇要查看的污染物（也可直接輸入 <code>/pollutant o3 台中</code>）：",
+            "🧪 <b>依污染物即時監測（步驟 1/3）</b>\n請先選擇要查看的 <b>污染物</b>：",
             parse_mode=ParseMode.HTML,
             reply_markup=pollutant_menu_inline(),
         )
@@ -789,8 +872,15 @@ async def pollutant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=pollutant_menu_inline(),
         )
         return
-    county_query = context.args[1] if len(context.args) >= 2 else None
-    await send_pollutant(update.message, update.effective_user.id, pol_key, county_query=county_query)
+    if len(context.args) >= 2:
+        await send_pollutant(update.message, update.effective_user.id, pol_key, county_query=context.args[1])
+        return
+    meta = POLLUTANTS[pol_key]
+    await update.message.reply_text(
+        f"🧪 <b>依污染物即時監測（步驟 2/3）</b>\n已選污染物：<b>{meta['name']}</b>\n請選擇要查詢的 <b>區域／縣市</b>：",
+        parse_mode=ParseMode.HTML,
+        reply_markup=pollutant_region_inline(pol_key),
+    )
 
 
 async def myid_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1049,17 +1139,61 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "pol_menu":
         await _edit_or_reply(
             q.message,
-            "🧪 <b>依污染物即時監測</b>\n請選擇要查看的污染物：",
+            "🧪 <b>依污染物即時監測（步驟 1/3）</b>\n請先選擇要查看的 <b>污染物</b>：",
             pollutant_menu_inline(),
         )
-    elif data.startswith("pol:"):
+    elif data.startswith("pol_loc:"):
         pol_key = data.split(":", 1)[1]
         if pol_key in POLLUTANTS:
-            await send_pollutant(q.message, user_id, pol_key)
+            meta = POLLUTANTS[pol_key]
+            await _edit_or_reply(
+                q.message,
+                f"🧪 <b>依污染物即時監測（步驟 2/3）</b>\n已選污染物：<b>{meta['name']}</b>\n請選擇要查詢的 <b>區域／縣市</b>：",
+                pollutant_region_inline(pol_key),
+            )
+    elif data.startswith("pol_r:"):
+        pol_key, rkey = data.split(":", 1)[1].split("|", 1)
+        if pol_key in POLLUTANTS and rkey in REGIONS:
+            meta = POLLUTANTS[pol_key]
+            rname, _ = REGIONS[rkey]
+            await _edit_or_reply(
+                q.message,
+                f"🧪 <b>依污染物即時監測（步驟 2/3）</b>\n已選污染物：<b>{meta['name']}</b>\n📌 <b>{rname}</b> — 請選擇 <b>縣市</b>：",
+                pollutant_counties_inline(pol_key, rkey),
+            )
+    elif data.startswith("pol_cmenu:"):
+        pol_key, county = data.split(":", 1)[1].split("|", 1)
+        if pol_key in POLLUTANTS:
+            try:
+                county_sites, _ = await asyncio.to_thread(query_with_all, county)
+            except requests.RequestException:
+                await q.message.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
+                return
+            if not county_sites:
+                await q.message.reply_text("❓ 找不到該縣市測站資料。")
+                return
+            if len(county_sites) == 1:
+                await send_pollutant(q.message, user_id, pol_key, station_name=county_sites[0]["sitename"])
+                return
+            meta = POLLUTANTS[pol_key]
+            station_names = [s["sitename"] for s in county_sites]
+            await _edit_or_reply(
+                q.message,
+                f"🧪 <b>依污染物即時監測（步驟 3/3）</b>\n已選：<b>{county}</b> ｜ <b>{meta['name']}</b>\n請選擇特定 <b>測站</b>，或查看全縣市測站對比：",
+                pollutant_stations_inline(pol_key, county, station_names),
+            )
+    elif data.startswith("pol_s:"):
+        pol_key, station_name = data.split(":", 1)[1].split("|", 1)
+        if pol_key in POLLUTANTS:
+            await send_pollutant(q.message, user_id, pol_key, station_name=station_name)
     elif data.startswith("pol_c:"):
         pol_key, county = data.split(":", 1)[1].split("|", 1)
         if pol_key in POLLUTANTS:
             await send_pollutant(q.message, user_id, pol_key, county_query=county)
+    elif data.startswith("pol_all:") or data.startswith("pol:"):
+        pol_key = data.split(":", 1)[1]
+        if pol_key in POLLUTANTS:
+            await send_pollutant(q.message, user_id, pol_key)
     elif data == "favs":
         await send_favorites(q.message, user_id)
     elif data == "pk_pick1":
@@ -1154,7 +1288,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if "污染物" in text:
         await update.message.reply_text(
-            "🧪 <b>依污染物即時監測</b>\n請選擇要查看的污染物：",
+            "🧪 <b>依污染物即時監測（步驟 1/3）</b>\n請先選擇要查看的 <b>污染物</b>：",
             parse_mode=ParseMode.HTML,
             reply_markup=pollutant_menu_inline(),
         )
@@ -1162,7 +1296,12 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     pol_key = normalize_pollutant(text)
     if pol_key:
-        await send_pollutant(update.message, user_id, pol_key)
+        meta = POLLUTANTS[pol_key]
+        await update.message.reply_text(
+            f"🧪 <b>依污染物即時監測（步驟 2/3）</b>\n已選污染物：<b>{meta['name']}</b>\n請選擇要查詢的 <b>區域／縣市</b>：",
+            parse_mode=ParseMode.HTML,
+            reply_markup=pollutant_region_inline(pol_key),
+        )
         return
 
     m = re.match(r"^(\S+)\s*(?:vs\.?|VS\.?|比|對比)\s*(\S+)$", text)

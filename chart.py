@@ -430,15 +430,36 @@ def make_trend_chart(trend: list[dict], summary: dict) -> io.BytesIO:
     return buf
 
 
-def make_pollutant_chart(pol_key: str, all_sites: list[dict], county_sites: list[dict] | None = None) -> io.BytesIO:
+def make_pollutant_chart(
+    pol_key: str,
+    all_sites: list[dict],
+    county_sites: list[dict] | None = None,
+    station: dict | None = None,
+) -> io.BytesIO:
     meta = POLLUTANTS[pol_key]
     unit = meta["unit"]
     chart_name = meta["name"].replace("₂", "2").replace("₃", "3")
     chart_short = meta["short"].replace("₂", "2").replace("₃", "3")
     pubtime = all_sites[0]["publishtime"] if all_sites else ""
-    tw_avg = _avg([s[pol_key] for s in all_sites if s.get(pol_key) is not None])
+    tw_valid = [s for s in all_sites if s.get(pol_key) is not None]
+    tw_avg = _avg([s[pol_key] for s in tw_valid])
 
-    if county_sites:
+    if station is not None:
+        county = station["county"]
+        c_avg = _avg([s[pol_key] for s in tw_valid if s["county"] == county])
+        max_s = max(tw_valid, key=lambda x: x[pol_key]) if tw_valid else None
+        items = [
+            (f"{station['sitename']}\n(本測站)", station.get(pol_key) or 0),
+            (f"{county[:2]}平均", c_avg),
+            ("全臺平均", tw_avg),
+        ]
+        if max_s is not None:
+            items.append((f"{_short_site_label(max_s)}\n(全臺最高)", max_s[pol_key]))
+        names = [k for k, _ in items][::-1]
+        vals = [v for _, v in items][::-1]
+        title = f"{county}·{station['sitename']} {chart_name} 基準對比"
+        subtitle = f"更新時間：{pubtime}　｜　單位：{unit}　｜　全臺平均：{tw_avg:g} {unit}"
+    elif county_sites:
         county = county_sites[0]["county"]
         valid = sorted(
             [s for s in county_sites if s.get(pol_key) is not None],
@@ -450,11 +471,7 @@ def make_pollutant_chart(pol_key: str, all_sites: list[dict], county_sites: list
         title = f"{county} 各測站 {chart_name} 比較"
         subtitle = f"更新時間：{pubtime}　｜　單位：{unit}　｜　全臺平均：{tw_avg:g} {unit}"
     else:
-        valid = sorted(
-            [s for s in all_sites if s.get(pol_key) is not None],
-            key=lambda s: s[pol_key],
-            reverse=True,
-        )[:10]
+        valid = sorted(tw_valid, key=lambda s: s[pol_key], reverse=True)[:10]
         names = [_short_site_label(s) for s in valid][::-1]
         vals = [s[pol_key] for s in valid][::-1]
         title = f"全臺 {chart_name} 濃度最高 Top {len(valid)}"

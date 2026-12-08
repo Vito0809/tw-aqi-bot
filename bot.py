@@ -1056,18 +1056,26 @@ async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     question = parts[1].strip()
-    await update.message.chat.send_action(ChatAction.TYPING)
-    reply = await asyncio.to_thread(ask_llm, user_id, question, True)
-    _track_query(user_id)
-    safe_reply = html.escape(reply[:3600] + ("…" if len(reply) > 3600 else ""))
     markup = ai_chat_inline() if user_id in _ai_chat_users else InlineKeyboardMarkup(
         [[InlineKeyboardButton("💬 進入 AI 連續對話模式", callback_data="ai:open")]]
     )
-    await update.message.reply_text(
-        f"🤖 <b>AI 回覆</b>\n{safe_reply}",
-        parse_mode=ParseMode.HTML,
-        reply_markup=markup,
-    )
+    await _reply_ai(update.message, user_id, question, markup)
+
+
+async def _reply_ai(message, user_id: int, question: str, markup: InlineKeyboardMarkup):
+    placeholder = await message.reply_text("🤖 思考中…")
+    try:
+        reply = await asyncio.to_thread(ask_llm, user_id, question, True)
+    except Exception as exc:
+        logger.error("AI 回覆例外：%s", exc, exc_info=exc)
+        reply = f"⚠️ AI 處理時發生錯誤（{type(exc).__name__}），請稍後再試。"
+    _track_query(user_id)
+    safe_reply = html.escape(reply[:3600] + ("…" if len(reply) > 3600 else ""))
+    final_html = f"🤖 <b>AI 回覆</b>\n{safe_reply}"
+    try:
+        await placeholder.edit_text(final_html, parse_mode=ParseMode.HTML, reply_markup=markup)
+    except Exception:
+        await message.reply_text(final_html, parse_mode=ParseMode.HTML, reply_markup=markup)
 
 
 async def chat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1782,15 +1790,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if user_id in _ai_chat_users:
-        await update.message.chat.send_action(ChatAction.TYPING)
-        reply = await asyncio.to_thread(ask_llm, user_id, text, True)
-        _track_query(user_id)
-        safe_reply = html.escape(reply[:3600] + ("…" if len(reply) > 3600 else ""))
-        await update.message.reply_text(
-            f"🤖 <b>AI 回覆</b>\n{safe_reply}",
-            parse_mode=ParseMode.HTML,
-            reply_markup=ai_chat_inline(),
-        )
+        await _reply_ai(update.message, user_id, text, ai_chat_inline())
         return
 
     if "紅黑榜" in text:
@@ -2025,6 +2025,7 @@ def _build_application(use_webhook: bool) -> Application:
     builder = (
         Application.builder()
         .token(TOKEN)
+        .concurrent_updates(True)
         .connect_timeout(15)
         .read_timeout(20)
         .write_timeout(20)

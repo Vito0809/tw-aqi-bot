@@ -14,9 +14,9 @@ DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = [
     "openai/gpt-oss-120b",
-    "openai/gpt-oss-20b",
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
+    "openai/gpt-oss-20b",
 ]
 COOLDOWN_SEC = 4.0
 MAX_HISTORY_TURNS = 6
@@ -59,7 +59,7 @@ def _fetch_weather(lat: float, lon: float) -> str:
                 "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m",
                 "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
             },
-            timeout=(3, 5),
+            timeout=(2, 4),
         )
         r.raise_for_status()
         d = r.json()
@@ -193,20 +193,18 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
         if base_url.startswith("https://api.groq.com") and candidate_model.startswith("openai/gpt-oss"):
             payload["reasoning_effort"] = "low"
         try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=(4, 20))
-            if resp.status_code == 429:
-                return "⚠️ 目前模型免費額度忙碌中（HTTP 429），請過幾秒再試。"
+            resp = requests.post(url, headers=headers, json=payload, timeout=(4, 15))
             if resp.status_code == 401:
                 report_issue("llm_auth", "AI 模型金鑰驗證失敗", f"HTTP 401（模型：{candidate_model}）", "請檢查並更新 Render 的 LLM_API_KEY")
                 return "⚠️ AI 模型金鑰無效（HTTP 401），請檢查 Render 的 LLM_API_KEY 是否正確且無多餘空白。"
-            if resp.status_code in (400, 404):
+            if resp.status_code in (400, 404, 429, 500, 502, 503, 504):
                 err_msg = ""
                 try:
                     err_msg = resp.json().get("error", {}).get("message", "")
                 except Exception:
                     err_msg = resp.text[:160]
                 last_detail = f"HTTP {resp.status_code}: {err_msg}"
-                logger.warning("模型 %s 呼叫失敗（%s）", candidate_model, last_detail)
+                logger.warning("模型 %s 呼叫失敗（%s），切換下一個備援模型", candidate_model, last_detail)
                 continue
             resp.raise_for_status()
             data = resp.json()
@@ -217,8 +215,9 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
             last_detail = f"{candidate_model} 回傳空白內容（finish_reason={choice.get('finish_reason')}）"
             logger.warning("模型 %s 回傳空白內容：%s", candidate_model, last_detail)
         except requests.Timeout:
-            report_issue("llm_timeout", "AI 模型回應逾時", f"模型 {candidate_model} 超過 20 秒無回應")
-            return "⚠️ AI 模型回應逾時，請稍後再試。"
+            last_detail = f"{candidate_model} 回應逾時"
+            logger.warning("模型 %s 回應逾時，切換下一個備援模型", candidate_model)
+            continue
         except Exception as exc:
             last_detail = str(exc)
             logger.warning("呼叫開源大模型失敗：%s", exc)
@@ -227,7 +226,7 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
     if not reply:
         detail_hint = f"（{last_detail[:120]}）" if last_detail else ""
         report_issue("llm_down", "AI 模型全部備援呼叫失敗", last_detail or "未知錯誤", f"已自動嘗試 {len(candidates)} 個備援模型")
-        return f"⚠️ 無法連線到 AI 模型服務{detail_hint}，請確認 Render 的 LLM_API_KEY 與 LLM_MODEL 設定。"
+        return f"⚠️ 無法連線到 AI 模型服務{detail_hint}，請稍後再試或檢查 Render 的 LLM_API_KEY。"
 
     if keep_history:
         with _lock:

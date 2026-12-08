@@ -76,7 +76,24 @@ def _fetch_weather(lat: float, lon: float) -> str:
     return out
 
 
+_ENV_KEYWORDS = (
+    "空氣", "空品", "aqi", "pm2.5", "pm25", "pm10", "細懸浮", "懸浮微粒",
+    "臭氧", "o3", "no2", "so2", "co", "紫爆", "霧霾", "空污", "空汙",
+    "天氣", "氣溫", "溫度", "下雨", "降雨", "雨傘", "帶傘", "濕度", "風速",
+    "紫外線", "體感", "冷", "熱", "晴", "陰", "颱風",
+    "慢跑", "跑步", "運動", "戶外", "爬山", "騎車", "散步", "出門",
+    "曬衣", "洗車", "開窗", "口罩", "過敏", "氣喘", "測站",
+)
+
+
+def _needs_env_context(question: str) -> bool:
+    low = question.lower()
+    return any(k in low for k in _ENV_KEYWORDS)
+
+
 def _extract_aqi_context(question: str) -> str:
+    if not _needs_env_context(question):
+        return ""
     norm_q = normalize_county(question)
     matched_counties = [c for c in _ALL_COUNTIES if c[:2] in norm_q or c in norm_q]
     try:
@@ -133,14 +150,17 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
 
     aqi_ctx = _extract_aqi_context(question)
     system_prompt = (
-        "你是 Telegram 機器人裡的 AI 助手，主要專長是臺灣空氣品質，但也可以回答一般問題"
-        "（天氣、生活、學習、程式、閒聊等），請用自然、簡潔的繁體中文回答。\n"
-        "規則：1. 問到空品或天氣時，以下方即時資料為準，不要編造數字；"
-        "2. 問天氣但沒說縣市、或下方沒有該地天氣資料時，請使用者補上縣市，不要猜；"
-        "3. 不知道或無法取得的即時資訊（新聞、股價等）就直接說明，不要亂編；"
-        "4. 回覆控制在 300 字以內。\n\n"
-        f"[即時資料參考]\n{aqi_ctx}"
+        "你是一個友善、實用的通用 AI 助手，內建在臺灣空氣品質查詢 Telegram 機器人裡。"
+        "你可以自由回答任何主題的問題（知識問答、程式、數學、寫作、生活建議、天氣、空品、閒聊等），"
+        "不限於空氣品質，請用自然、簡潔的繁體中文回答。\n"
+        "規則：\n"
+        "1. 若下方有提供即時空品或天氣資料，請以該資料為準，不要編造數字。\n"
+        "2. 若使用者問特定地區的即時天氣但沒提到縣市，請提醒他補上縣市名稱。\n"
+        "3. 無法取得的即時資訊（例如最新新聞、即時股價）請誠實說明。\n"
+        "4. 一般回覆盡量精簡好讀（約 300 字內），若使用者要求詳細說明或程式碼可適度拉長。"
     )
+    if aqi_ctx:
+        system_prompt += f"\n\n[即時資料參考]\n{aqi_ctx}"
 
     messages = [{"role": "system", "content": system_prompt}]
     messages.extend(history[-(MAX_HISTORY_TURNS * 2):])
@@ -167,8 +187,10 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
             "model": candidate_model,
             "messages": messages,
             "temperature": 0.6,
-            "max_tokens": 1024,
+            "max_tokens": 2048,
         }
+        if base_url.startswith("https://api.groq.com") and candidate_model.startswith("openai/gpt-oss"):
+            payload["reasoning_effort"] = "low"
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=(4, 20))
             if resp.status_code == 429:
@@ -186,9 +208,12 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
                 continue
             resp.raise_for_status()
             data = resp.json()
-            reply = (data["choices"][0]["message"]["content"] or "").strip()
+            choice = data["choices"][0]
+            reply = (choice["message"].get("content") or "").strip()
             if reply:
                 break
+            last_detail = f"{candidate_model} 回傳空白內容（finish_reason={choice.get('finish_reason')}）"
+            logger.warning("模型 %s 回傳空白內容：%s", candidate_model, last_detail)
         except requests.Timeout:
             return "⚠️ AI 模型回應逾時，請稍後再試。"
         except Exception as exc:

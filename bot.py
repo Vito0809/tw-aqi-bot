@@ -1054,11 +1054,12 @@ async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.chat.send_action(ChatAction.TYPING)
     reply = await asyncio.to_thread(ask_llm, user_id, question, True)
     _track_query(user_id)
+    safe_reply = html.escape(reply[:3600] + ("…" if len(reply) > 3600 else ""))
     markup = ai_chat_inline() if user_id in _ai_chat_users else InlineKeyboardMarkup(
         [[InlineKeyboardButton("💬 進入 AI 連續對話模式", callback_data="ai:open")]]
     )
     await update.message.reply_text(
-        f"🤖 <b>AI 回覆</b>\n{html.escape(reply)}",
+        f"🤖 <b>AI 回覆</b>\n{safe_reply}",
         parse_mode=ParseMode.HTML,
         reply_markup=markup,
     )
@@ -1757,8 +1758,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.chat.send_action(ChatAction.TYPING)
         reply = await asyncio.to_thread(ask_llm, user_id, text, True)
         _track_query(user_id)
+        safe_reply = html.escape(reply[:3600] + ("…" if len(reply) > 3600 else ""))
         await update.message.reply_text(
-            f"🤖 <b>AI 回覆</b>\n{html.escape(reply)}",
+            f"🤖 <b>AI 回覆</b>\n{safe_reply}",
             parse_mode=ParseMode.HTML,
             reply_markup=ai_chat_inline(),
         )

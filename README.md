@@ -39,6 +39,7 @@ tw-aqi-bot/
 ├── scheduler.py      # 每週定時通知排程
 ├── cloud_sync.py     # GitHub Secret Gist 自動備份還原
 ├── test_stats.py     # 單元測試
+├── PYTHON_SYNTAX.md  # 專案使用的 Python 語法一覽
 ├── requirements.txt  # Python 套件清單
 ├── Dockerfile        # 雲端部署設定（含 Noto CJK 中文字型）
 └── .env.example      # 環境變數範本

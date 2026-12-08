@@ -89,6 +89,7 @@ BOT_START_TW = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
 _maintenance_enabled = False
 _maintenance_msg = "🔧 系統例行維護中，請稍後再試！"
 _pending_broadcasts: dict[int, str] = {}
+_pending_pollutant_gps: dict[int, str] = {}
 _bot_app: Application | None = None
 _bot_ready = False
 _conflict_streak = 0
@@ -198,6 +199,7 @@ def pollutant_menu_inline(
 
 def pollutant_region_inline(pol_key: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📍 傳送定位找最近測站", callback_data=f"pol_gps:{pol_key}")],
         [
             InlineKeyboardButton("🏙️ 北部地區", callback_data=f"pol_r:{pol_key}|north"),
             InlineKeyboardButton("🌤️ 中部地區", callback_data=f"pol_r:{pol_key}|central"),
@@ -1019,7 +1021,8 @@ async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if await _check_maintenance(update.message, update.effective_user.id):
+    user_id = update.effective_user.id
+    if await _check_maintenance(update.message, user_id):
         return
     await update.message.chat.send_action(ChatAction.UPLOAD_PHOTO)
     loc = update.message.location
@@ -1028,13 +1031,37 @@ async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except requests.RequestException:
         await update.message.reply_text("⚠️ 環境部 API 連線逾時，請稍後再試。")
         return
-    _track_query(update.effective_user.id, county=nearest[0]["county"] if nearest else None)
+
+    pending_pol = _pending_pollutant_gps.pop(user_id, None)
+    if pending_pol and pending_pol in POLLUTANTS and nearest:
+        top_station = nearest[0]
+        _track_query(user_id, county=top_station["county"])
+        buf = await asyncio.to_thread(make_pollutant_chart, pending_pol, all_sites, None, top_station)
+        dist_note = f"\n📍 距離你最近：<b>{top_station['sitename']}</b>（約 {top_station['distance_km']} km）"
+        caption = format_pollutant_html(pending_pol, all_sites, None, top_station) + dist_note
+        near_row = [
+            InlineKeyboardButton(
+                f"📍 {s['sitename']} ({s['distance_km']}km)",
+                callback_data=f"pol_s:{pending_pol}|{s['sitename']}",
+            )
+            for s in nearest
+        ]
+        base_kb = pollutant_menu_inline(
+            county=top_station["county"],
+            station_name=top_station["sitename"],
+            active_key=pending_pol,
+        )
+        merged_kb = InlineKeyboardMarkup([near_row, *base_kb.inline_keyboard])
+        await _reply_photo_safe(update.message, buf, caption, reply_markup=merged_kb)
+        return
+
+    _track_query(user_id, county=nearest[0]["county"] if nearest else None)
     buf = await asyncio.to_thread(make_comparison_chart, nearest, all_sites, "離你最近的 3 座環境部測站空品對比")
     await _reply_photo_safe(
         update.message,
         buf,
         format_nearest_html(nearest),
-        reply_markup=county_action_buttons(nearest[0]["county"], update.effective_user.id),
+        reply_markup=county_action_buttons(nearest[0]["county"], user_id),
     )
 
 
@@ -1148,8 +1175,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             meta = POLLUTANTS[pol_key]
             await _edit_or_reply(
                 q.message,
-                f"🧪 <b>依污染物即時監測（步驟 2/3）</b>\n已選污染物：<b>{meta['name']}</b>\n請選擇要查詢的 <b>區域／縣市</b>：",
+                f"🧪 <b>依污染物即時監測（步驟 2/3）</b>\n已選污染物：<b>{meta['name']}</b>\n請選擇要查詢的 <b>區域／縣市</b>，或直接定位最近測站：",
                 pollutant_region_inline(pol_key),
+            )
+    elif data.startswith("pol_gps:"):
+        pol_key = data.split(":", 1)[1]
+        if pol_key in POLLUTANTS:
+            _pending_pollutant_gps[user_id] = pol_key
+            meta = POLLUTANTS[pol_key]
+            await q.message.reply_text(
+                f"📍 <b>已鎖定污染物：{meta['name']}</b>\n請點下方 <b>「📍 傳送定位找最近測站」</b> 按鈕（或直接用附件傳送位置），系統將自動找出離你最近的 3 座測站並顯示該污染物數據！",
+                parse_mode=ParseMode.HTML,
+                reply_markup=quick_reply_keyboard(),
             )
     elif data.startswith("pol_r:"):
         pol_key, rkey = data.split(":", 1)[1].split("|", 1)

@@ -6,6 +6,7 @@ import time
 import requests
 
 from aqi_api import REGIONS, fetch_all, get_county_summary, normalize_county
+from monitor import report_issue
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +197,7 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
             if resp.status_code == 429:
                 return "⚠️ 目前模型免費額度忙碌中（HTTP 429），請過幾秒再試。"
             if resp.status_code == 401:
+                report_issue("llm_auth", "AI 模型金鑰驗證失敗", f"HTTP 401（模型：{candidate_model}）", "請檢查並更新 Render 的 LLM_API_KEY")
                 return "⚠️ AI 模型金鑰無效（HTTP 401），請檢查 Render 的 LLM_API_KEY 是否正確且無多餘空白。"
             if resp.status_code in (400, 404):
                 err_msg = ""
@@ -215,6 +217,7 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
             last_detail = f"{candidate_model} 回傳空白內容（finish_reason={choice.get('finish_reason')}）"
             logger.warning("模型 %s 回傳空白內容：%s", candidate_model, last_detail)
         except requests.Timeout:
+            report_issue("llm_timeout", "AI 模型回應逾時", f"模型 {candidate_model} 超過 20 秒無回應")
             return "⚠️ AI 模型回應逾時，請稍後再試。"
         except Exception as exc:
             last_detail = str(exc)
@@ -223,6 +226,7 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
 
     if not reply:
         detail_hint = f"（{last_detail[:120]}）" if last_detail else ""
+        report_issue("llm_down", "AI 模型全部備援呼叫失敗", last_detail or "未知錯誤", f"已自動嘗試 {len(candidates)} 個備援模型")
         return f"⚠️ 無法連線到 AI 模型服務{detail_hint}，請確認 Render 的 LLM_API_KEY 與 LLM_MODEL 設定。"
 
     if keep_history:

@@ -1,0 +1,206 @@
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+import html
+import logging
+import os
+import smtplib
+import threading
+import time
+
+import requests
+
+from stats import get_admin_ids
+
+logger = logging.getLogger(__name__)
+
+TW_TZ = timezone(timedelta(hours=8))
+ALERT_COOLDOWN_SEC = 600.0
+
+_lock = threading.Lock()
+_last_sent: dict[str, float] = {}
+
+
+def _now_tw() -> str:
+    return datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def get_email_backend() -> str:
+    to_addr = os.getenv("ALERT_EMAIL_TO", "").strip()
+    if not to_addr:
+        return "未設定"
+    if os.getenv("RESEND_API_KEY", "").strip():
+        return "Resend API"
+    if os.getenv("SMTP_USER", "").strip() and os.getenv("SMTP_PASS", "").strip():
+        return "SMTP"
+    return "未設定"
+
+
+def is_email_alert_enabled() -> bool:
+    return get_email_backend() != "未設定"
+
+
+def send_email_alert(subject: str, body: str) -> tuple[bool, str]:
+    raw_to = os.getenv("ALERT_EMAIL_TO", "").strip()
+    recipients = [x.strip() for x in raw_to.split(",") if x.strip()]
+    if not recipients:
+        return False, "未設定 ALERT_EMAIL_TO"
+
+    resend_key = os.getenv("RESEND_API_KEY", "").strip()
+    if resend_key:
+        sender = os.getenv("ALERT_EMAIL_FROM", "").strip() or "tw-aqi-bot <onboarding@resend.dev>"
+        try:
+            resp = requests.post(
+                "https://api.resend.com/emails",
+                headers={
+                    "Authorization": f"Bearer {resend_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "from": sender,
+                    "to": recipients,
+                    "subject": subject,
+                    "text": body,
+                },
+                timeout=(4, 8),
+            )
+            if resp.status_code < 300:
+                return True, "Resend 寄出成功"
+            return False, f"Resend HTTP {resp.status_code}: {resp.text[:140]}"
+        except Exception as exc:
+            return False, f"Resend 失敗：{exc}"
+
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_pass = os.getenv("SMTP_PASS", "").strip()
+    if smtp_user and smtp_pass:
+        host = os.getenv("SMTP_HOST", "").strip() or "smtp.gmail.com"
+        try:
+            port = int(os.getenv("SMTP_PORT", "465").strip() or "465")
+        except ValueError:
+            port = 465
+        sender = os.getenv("ALERT_EMAIL_FROM", "").strip() or smtp_user
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = sender
+        msg["To"] = ", ".join(recipients)
+        msg.set_content(body)
+        try:
+            if port == 465:
+                with smtplib.SMTP_SSL(host, port, timeout=8) as srv:
+                    srv.login(smtp_user, smtp_pass)
+                    srv.send_message(msg)
+            else:
+                with smtplib.SMTP(host, port, timeout=8) as srv:
+                    srv.starttls()
+                    srv.login(smtp_user, smtp_pass)
+                    srv.send_message(msg)
+            return True, f"SMTP ({host}:{port}) 寄出成功"
+        except Exception as exc:
+            return False, f"SMTP 失敗：{exc}"
+
+    return False, "尚未設定 RESEND_API_KEY 或 SMTP_USER/SMTP_PASS"
+
+
+def _send_telegram_admin_alert(html_text: str) -> tuple[bool, str]:
+    token = os.getenv("TELEGRAM_TOKEN", "").strip()
+    admins = sorted(get_admin_ids())
+    if not token:
+        return False, "未設定 TELEGRAM_TOKEN"
+    if not admins:
+        return False, "未設定 ADMIN_USER_ID"
+
+    ok_count = 0
+    last_err = ""
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    for uid in admins:
+        try:
+            resp = requests.post(
+                url,
+                json={
+                    "chat_id": int(uid),
+                    "text": html_text[:3900],
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                },
+                timeout=(4, 8),
+            )
+            if resp.status_code == 200:
+                ok_count += 1
+            else:
+                last_err = f"HTTP {resp.status_code}"
+        except Exception as exc:
+            last_err = str(exc)
+
+    if ok_count:
+        return True, f"已通知 {ok_count}/{len(admins)} 位管理員"
+    return False, f"Telegram 通知失敗（{last_err}）"
+
+
+def _dispatch(title: str, detail: str, action: str) -> dict[str, tuple[bool, str]]:
+    ts = _now_tw()
+    action_line = f"\n🛠️ 自動處理：{action}" if action else ""
+    html_text = (
+        f"🚨 <b>系統自動監控告警</b>\n"
+        f"• 項目：<b>{html.escape(title)}</b>\n"
+        f"• 時間（UTC+8）：<code>{ts}</code>\n"
+        f"• 詳情：<code>{html.escape(detail[:600])}</code>"
+        + (f"\n• 自動處理：{html.escape(action)}" if action else "")
+    )
+    plain_text = (
+        f"[tw-aqi-bot 自動監控告警]\n"
+        f"項目：{title}\n"
+        f"時間（UTC+8）：{ts}\n"
+        f"詳情：{detail[:1000]}"
+        f"{action_line}\n"
+    )
+    tg_res = _send_telegram_admin_alert(html_text)
+    if is_email_alert_enabled():
+        mail_res = send_email_alert(f"[tw-aqi-bot 告警] {title}", plain_text)
+    else:
+        mail_res = (False, "未設定 Email 告警")
+    if not tg_res[0]:
+        logger.warning("告警 Telegram 發送失敗：%s", tg_res[1])
+    if is_email_alert_enabled() and not mail_res[0]:
+        logger.warning("告警 Email 發送失敗：%s", mail_res[1])
+    return {"telegram": tg_res, "email": mail_res}
+
+
+def report_issue(
+    category: str,
+    title: str,
+    detail: str,
+    action: str = "",
+    force: bool = False,
+) -> dict[str, tuple[bool, str]] | None:
+    if not force:
+        now = time.monotonic()
+        with _lock:
+            prev = _last_sent.get(category, 0.0)
+            if now - prev < ALERT_COOLDOWN_SEC:
+                return None
+            _last_sent[category] = now
+        t = threading.Thread(target=_dispatch, args=(title, detail, action), daemon=True)
+        t.start()
+        return None
+    return _dispatch(title, detail, action)
+
+
+def check_llm_health(base_url: str, api_key: str) -> tuple[bool, str]:
+    if not api_key:
+        return True, "未啟用"
+    root = base_url.rstrip("/")
+    if root.endswith("/chat/completions"):
+        root = root[: -len("/chat/completions")]
+    url = f"{root}/models"
+    try:
+        resp = requests.get(
+            url,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=(4, 8),
+        )
+        if resp.status_code == 200:
+            return True, "OK"
+        if resp.status_code == 401:
+            return False, "HTTP 401（LLM_API_KEY 無效或已失效）"
+        return False, f"HTTP {resp.status_code}"
+    except Exception as exc:
+        return False, str(exc)

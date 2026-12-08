@@ -63,8 +63,9 @@ from chart import (
     make_stats_chart,
     make_trend_chart,
 )
-from ai_chat import ask_llm, clear_history, get_llm_model, is_llm_enabled
+from ai_chat import ask_llm, clear_history, get_llm_base_url, get_llm_model, is_llm_enabled
 from cloud_sync import flush_now, is_cloud_sync_enabled, pull_all_from_gist
+from monitor import check_llm_health, get_email_backend, is_email_alert_enabled, report_issue
 from scheduler import (
     DAY_NAMES,
     add_schedule,
@@ -107,6 +108,7 @@ _notify_drafts: dict[int, dict] = {}
 _ai_chat_users: set[int] = get_ai_chat_users()
 _bg_tasks: set[asyncio.Task] = set()
 _scheduler_task: asyncio.Task | None = None
+_monitor_task: asyncio.Task | None = None
 _bot_app: Application | None = None
 _bot_ready = False
 _conflict_streak = 0
@@ -846,6 +848,8 @@ async def send_health(target_msg):
     llm_txt = f"✅ 已啟用（<code>{html.escape(get_llm_model())}</code>）" if is_llm_enabled() else "⚪ 未設定"
     sched_cnt = get_total_schedule_count()
     sched_engine = "✅ 運行中" if (_scheduler_task is not None and not _scheduler_task.done()) else "❌ 未啟動"
+    mon_engine = "✅ 運行中" if (_monitor_task is not None and not _monitor_task.done()) else "❌ 未啟動"
+    email_txt = f"✅ {get_email_backend()}" if is_email_alert_enabled() else "⚪ 未設定"
     mode_txt = "⚡ Webhook（自動喚醒／零衝突）" if _get_webhook_url() else "🔄 Polling"
 
     text = (
@@ -870,6 +874,7 @@ async def send_health(target_msg):
         f"• 雲端同步（Gist）：{gist_txt}\n"
         f"• 開源大模型（AI）：{llm_txt}\n"
         f"• 定時排程引擎：{sched_engine}（啟用中 <b>{sched_cnt}</b> 組）\n"
+        f"• 自動巡檢告警：{mon_engine} ｜ Email：{email_txt}（可用 /test_alert 測試）\n"
         f"• 資料目錄：{env_data_dir}（{'✅ 可寫入' if writable else '❌ 不可寫入'}）"
         "</blockquote>"
     )
@@ -1250,6 +1255,28 @@ async def restart_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _require_admin(update):
         return
     await send_restart_confirm(update.message)
+
+
+async def test_alert_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await update.message.chat.send_action(ChatAction.TYPING)
+    res = await asyncio.to_thread(
+        report_issue,
+        "test",
+        "管理員手動告警測試",
+        "這是一則由 /test_alert 觸發的測試訊息，代表監控與告警通道運作正常。",
+        "無需處理",
+        True,
+    )
+    tg_ok, tg_msg = res["telegram"]
+    em_ok, em_msg = res["email"]
+    await update.message.reply_text(
+        "🧪 <b>告警通道測試結果</b>\n"
+        f"• Telegram 管理員私訊：{'✅' if tg_ok else '❌'} {html.escape(tg_msg)}\n"
+        f"• Email 告警（{html.escape(get_email_backend())}）：{'✅' if em_ok else '⚪'} {html.escape(em_msg)}",
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def maintenance_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1861,6 +1888,12 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
 
     _conflict_streak = 0
     logger.error("處理訊息時發生例外：%s", err, exc_info=err)
+    report_issue(
+        f"err:{type(err).__name__}",
+        f"未預期例外：{type(err).__name__}",
+        str(err) or repr(err),
+        "已攔截例外並回覆使用者重試提示",
+    )
     if isinstance(update, Update) and update.effective_message:
         try:
             await update.effective_message.reply_text("⚠️ 網路連線不穩或回應逾時，請稍後再試一次。")
@@ -1868,13 +1901,63 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
             pass
 
 
+async def _health_monitor_loop():
+    await asyncio.sleep(120)
+    moenv_fail_streak = 0
+    while True:
+        try:
+            cache = get_cache_info()
+            if cache["stale"] or cache["age_sec"] is None or cache["age_sec"] > 1800:
+                try:
+                    await asyncio.to_thread(fetch_all, True)
+                    moenv_fail_streak = 0
+                except Exception as exc:
+                    moenv_fail_streak += 1
+                    await asyncio.sleep(3)
+                    try:
+                        clear_cache()
+                        await asyncio.to_thread(fetch_all, True)
+                        moenv_fail_streak = 0
+                    except Exception as exc2:
+                        if moenv_fail_streak >= 2:
+                            report_issue(
+                                "moenv_down",
+                                "環境部 API 連續拉取失敗",
+                                str(exc2 or exc),
+                                "已自動清除快取並重試仍失敗，暫時降級使用舊快取",
+                            )
+            else:
+                moenv_fail_streak = 0
+
+            if is_llm_enabled():
+                ok, detail = await asyncio.to_thread(
+                    check_llm_health,
+                    get_llm_base_url(),
+                    os.getenv("LLM_API_KEY", "").strip(),
+                )
+                if not ok:
+                    report_issue(
+                        "llm_health",
+                        "AI 模型服務巡檢異常",
+                        detail,
+                        "請檢查 Render 的 LLM_API_KEY 或 Groq 服務狀態",
+                    )
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.warning("背景巡檢例外：%s", exc)
+        await asyncio.sleep(1800)
+
+
 async def post_init(app: Application):
-    global _bot_ready, _conflict_streak, _scheduler_task
+    global _bot_ready, _conflict_streak, _scheduler_task, _monitor_task
     _bot_ready = True
     _conflict_streak = 0
     _ai_chat_users.update(get_ai_chat_users())
     if _scheduler_task is None or _scheduler_task.done():
         _scheduler_task = asyncio.create_task(_schedule_loop(app))
+    if _monitor_task is None or _monitor_task.done():
+        _monitor_task = asyncio.create_task(_health_monitor_loop())
     await app.bot.set_my_commands([
         BotCommand("start", "開啟互動主選單與功能介紹"),
         BotCommand("pollutant", "依指定污染物查詢（PM2.5/PM10/O3/NO2/SO2/CO）"),
@@ -1973,6 +2056,7 @@ def _build_application(use_webhook: bool) -> Application:
     app.add_handler(CommandHandler("broadcast", broadcast_cmd))
     app.add_handler(CommandHandler("maintenance", maintenance_cmd))
     app.add_handler(CommandHandler("reset_stats", reset_stats_cmd))
+    app.add_handler(CommandHandler("test_alert", test_alert_cmd))
     app.add_handler(CommandHandler("restart", restart_cmd))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.LOCATION, handle_location))
@@ -2058,6 +2142,8 @@ async def _run_webhook(app: Application, base_url: str, port: int) -> None:
         await stop_event.wait()
         if _scheduler_task is not None and not _scheduler_task.done():
             _scheduler_task.cancel()
+        if _monitor_task is not None and not _monitor_task.done():
+            _monitor_task.cancel()
         await asyncio.to_thread(flush_now)
         await app.stop()
     http_server.stop()

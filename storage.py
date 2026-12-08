@@ -2,6 +2,8 @@ import json
 import os
 from pathlib import Path
 
+from cloud_sync import push_file_async
+
 
 def _db_path() -> Path:
     custom = os.getenv("DATA_DIR", "").strip()
@@ -21,9 +23,11 @@ def _load() -> dict:
 
 def _save(data: dict):
     try:
+        content = json.dumps(data, ensure_ascii=False, indent=2)
         path = _db_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        path.write_text(content, encoding="utf-8")
+        push_file_async("favorites.json", content)
     except OSError:
         pass
 

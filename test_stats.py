@@ -194,6 +194,71 @@ class TestUsageStats(unittest.TestCase):
         self.assertTrue(data.startswith(b"\x89PNG"))
         self.assertGreater(len(data), 5000)
 
+    def test_weekly_scheduler(self):
+        try:
+            import scheduler
+        except ImportError:
+            self.skipTest("requests 未安裝於目前測試環境")
+
+        scheduler.reset_cache()
+        self.assertEqual(scheduler.parse_time_str("7:30"), "07:30")
+        self.assertEqual(scheduler.parse_time_str("07：15"), "07:15")
+        self.assertEqual(scheduler.parse_time_str("1830"), "18:30")
+        self.assertIsNone(scheduler.parse_time_str("25:99"))
+
+        self.assertEqual(scheduler.format_days_label([0, 1, 2, 3, 4]), "每週一～五（平日）")
+        self.assertEqual(scheduler.format_days_label([0, 2, 4]), "每週一、三、五")
+
+        # 2026-12-07 is Monday (weekday == 0)
+        ok, _, entry = scheduler.add_schedule(901, "臺中市", [0, 2, 4], "07:30")
+        self.assertTrue(ok)
+        self.assertIsNotNone(entry)
+
+        mon_730 = datetime(2026, 12, 7, 7, 30, tzinfo=stats.TW_TZ)
+        tue_730 = datetime(2026, 12, 8, 7, 30, tzinfo=stats.TW_TZ)
+
+        self.assertEqual(scheduler.pop_due_schedules(now=tue_730), [])
+        due1 = scheduler.pop_due_schedules(now=mon_730)
+        self.assertEqual(len(due1), 1)
+        self.assertEqual(due1[0][0], 901)
+        self.assertEqual(due1[0][1]["county"], "臺中市")
+
+        # Same minute should not fire twice
+        self.assertEqual(scheduler.pop_due_schedules(now=mon_730), [])
+
+        toggled = scheduler.toggle_schedule(901, entry["id"])
+        self.assertFalse(toggled["enabled"])
+        self.assertTrue(scheduler.delete_schedule(901, entry["id"]))
+        self.assertEqual(scheduler.get_user_schedules(901), [])
+        scheduler.reset_cache()
+
+    def test_cloud_sync_pull(self):
+        try:
+            import cloud_sync
+        except ImportError:
+            self.skipTest("requests 未安裝於目前測試環境")
+
+        os.environ["GIST_ID"] = "fake_gist_id"
+        os.environ["GIST_TOKEN"] = "fake_token"
+        try:
+            class _Resp:
+                def raise_for_status(self):
+                    return None
+                def json(self):
+                    return {
+                        "files": {
+                            "schedules.json": {"content": '{"123": [{"id": "abc", "county": "臺北市", "days": [0], "time": "08:00", "enabled": true}]}'}
+                        }
+                    }
+
+            with patch.object(cloud_sync.requests, "get", return_value=_Resp()):
+                restored = cloud_sync.pull_all_from_gist(Path(self._tmp.name))
+            self.assertTrue(restored.get("schedules.json"))
+            self.assertTrue((Path(self._tmp.name) / "schedules.json").exists())
+        finally:
+            os.environ.pop("GIST_ID", None)
+            os.environ.pop("GIST_TOKEN", None)
+
 
 if __name__ == "__main__":
     unittest.main()

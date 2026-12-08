@@ -11,6 +11,7 @@
 - 雙城空品比較（`/compare` 或輸入 `台北 vs 高雄`，也可直接用按鈕選縣市）
 - 依即時空品與風速提供運動、曬衣、過敏、開窗等生活建議
 - 全臺 22 縣市平均總覽（`/overview`）、紅黑榜（`/rank`）、個人關注清單（`/fav`）
+- 支援自訂每週固定星期與時間的自動空品推播通知（`/notify`）
 - 內建空品分級標準、6 大污染物與防護建議小百科（`/guide`）
 - 管理員統計與維護工具（`/admin`、`/stats`、`/trend`、`/export_stats`、`/restart` 等，需設定 `ADMIN_USER_ID`）
 
@@ -21,6 +22,7 @@ flowchart LR
     U["使用者 (Telegram)"] <-->|"HTTPS Webhook"| TG["Telegram Bot API"]
     TG <-->|"POST /webhook + Secret Token"| R["Render Web Service (Docker)"]
     R <-->|"aqx_p_432 (60s 快取)"| MOENV["環境部開放資料平臺"]
+    R <-->|"重啟自動備份還原"| GIST["GitHub Secret Gist"]
     UR["UptimeRobot (每 5 分鐘)"] -->|"GET / 健康檢查"| R
 ```
 
@@ -34,6 +36,8 @@ tw-aqi-bot/
 ├── analyze.py        # pandas 資料分析腳本
 ├── storage.py        # 關注縣市儲存
 ├── stats.py          # 管理員匿名使用統計
+├── scheduler.py      # 每週定時通知排程
+├── cloud_sync.py     # GitHub Secret Gist 自動備份還原
 ├── test_stats.py     # 單元測試
 ├── requirements.txt  # Python 套件清單
 ├── Dockerfile        # 雲端部署設定（含 Noto CJK 中文字型）
@@ -62,6 +66,7 @@ tw-aqi-bot/
 2. **設定環境變數**
    - 在 Render 的 **Environment Variables** 新增 `MOENV_API_KEY` 與 `TELEGRAM_TOKEN`。
    - 若要啟用管理員指令，部署後先傳 `/myid` 給機器人查出自己的數字 ID，再新增 `ADMIN_USER_ID`（需要多位管理員可直接新增 `ADMIN_USER_ID_2`、`ADMIN_USER_ID_3`…）。
+   - 若要在免費版重啟後自動保留關注清單、統計與定時通知，可建立一個 GitHub Secret Gist 並新增 `GIST_ID` 與 `GIST_TOKEN`（僅需勾選 `gist` 權限），機器人開機時會自動還原資料。
 3. **Webhook 模式與防休眠設定**
    - 初期使用 Polling 模式在 Render 免費版上容易遇到部署切換衝突或連線停擺，因此程式會自動偵測 Render 提供的 `RENDER_EXTERNAL_URL` 切換成 **Webhook 模式**（搭配 `X-Telegram-Bot-Api-Secret-Token` 驗證）。
    - Render 免費版連續 15 分鐘沒有 HTTP 請求會自動休眠；若休眠後有使用者傳訊，Webhook 會自動觸發喚醒，但首次冷啟動約需等待 **30～50 秒**，醒來後即恢復秒回。若希望隨時都能立即回應，可搭配免費免卡的 [UptimeRobot](https://uptimerobot.com/) 建立一個 `HTTP(s)` 監控，設定每 5 分鐘請求一次 Render 網址即可避免進入休眠、維持 24 小時在線。

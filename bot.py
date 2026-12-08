@@ -63,6 +63,18 @@ from chart import (
     make_stats_chart,
     make_trend_chart,
 )
+from cloud_sync import flush_now, is_cloud_sync_enabled, pull_all_from_gist
+from scheduler import (
+    DAY_NAMES,
+    add_schedule,
+    delete_schedule,
+    format_days_label,
+    get_total_schedule_count,
+    get_user_schedules,
+    parse_time_str,
+    pop_due_schedules,
+    toggle_schedule,
+)
 from stats import (
     TW_TZ,
     export_stats_csv,
@@ -90,6 +102,8 @@ _maintenance_enabled = False
 _maintenance_msg = "🔧 系統例行維護中，請稍後再試！"
 _pending_broadcasts: dict[int, str] = {}
 _pending_pollutant_gps: dict[int, str] = {}
+_notify_drafts: dict[int, dict] = {}
+_scheduler_started = False
 _bot_app: Application | None = None
 _bot_ready = False
 _conflict_streak = 0
@@ -153,6 +167,109 @@ def main_menu_inline() -> InlineKeyboardMarkup:
             InlineKeyboardButton("🧪 依污染物查詢", callback_data="pol_menu"),
             InlineKeyboardButton("📖 空品分級小百科", callback_data="guide:aqi"),
         ],
+        [
+            InlineKeyboardButton("⏰ 設定每週定時通知", callback_data="ntf:list"),
+        ],
+    ])
+
+
+def _format_notify_list_html(user_id: int) -> str:
+    items = get_user_schedules(user_id)
+    if not items:
+        return (
+            "⏰ <b>每週定時空品通知</b>\n"
+            "<blockquote>目前尚未設定任何排程。\n"
+            "點下方 <b>「➕ 新增定時通知」</b>，即可自訂縣市、每週星期幾與時間（臺灣時間 UTC+8），時間到自動推播即時空品與口罩建議！</blockquote>"
+        )
+    lines = []
+    for i, s in enumerate(items, start=1):
+        icon = "🟢" if s.get("enabled", True) else "⏸️"
+        days_txt = format_days_label(s.get("days", []))
+        lines.append(f"{i}. {icon} <b>{html.escape(s['county'])}</b>｜{days_txt} <code>{s['time']}</code>")
+    return (
+        "⏰ <b>我的每週定時空品通知（臺灣時間 UTC+8）</b>\n"
+        "<blockquote>" + "\n".join(lines) + "</blockquote>\n"
+        "👇 點下方按鈕可暫停／啟用、刪除或新增排程："
+    )
+
+
+def notify_list_inline(user_id: int) -> InlineKeyboardMarkup:
+    items = get_user_schedules(user_id)
+    rows = []
+    for s in items:
+        sid = s["id"]
+        tog_txt = f"⏸️ 暫停 {s['county']} {s['time']}" if s.get("enabled", True) else f"▶️ 啟用 {s['county']} {s['time']}"
+        rows.append([
+            InlineKeyboardButton(tog_txt, callback_data=f"ntf:tog:{sid}"),
+            InlineKeyboardButton("🗑️ 刪除", callback_data=f"ntf:del:{sid}"),
+        ])
+    rows.append([InlineKeyboardButton("➕ 新增定時通知", callback_data="ntf:new")])
+    rows.append([InlineKeyboardButton("🏠 回主選單", callback_data="menu")])
+    return InlineKeyboardMarkup(rows)
+
+
+def notify_region_inline() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🏙️ 北部地區", callback_data="ntf:r:north"),
+            InlineKeyboardButton("🌤️ 中部地區", callback_data="ntf:r:central"),
+        ],
+        [
+            InlineKeyboardButton("☀️ 南部地區", callback_data="ntf:r:south"),
+            InlineKeyboardButton("🌊 東部與離島", callback_data="ntf:r:east_island"),
+        ],
+        [InlineKeyboardButton("⬅️ 返回排程清單", callback_data="ntf:list")],
+    ])
+
+
+def notify_counties_inline(rkey: str) -> InlineKeyboardMarkup:
+    _, counties = REGIONS[rkey]
+    rows = [
+        [InlineKeyboardButton(c, callback_data=f"ntf:c:{c}") for c in counties[i:i + 3]]
+        for i in range(0, len(counties), 3)
+    ]
+    rows.append([InlineKeyboardButton("⬅️ 換其他區域", callback_data="ntf:new")])
+    return InlineKeyboardMarkup(rows)
+
+
+def notify_days_inline(selected_days: set[int]) -> InlineKeyboardMarkup:
+    row1 = [
+        InlineKeyboardButton(f"{'✅' if d in selected_days else '⬜'} 週{DAY_NAMES[d]}", callback_data=f"ntf:d:{d}")
+        for d in range(4)
+    ]
+    row2 = [
+        InlineKeyboardButton(f"{'✅' if d in selected_days else '⬜'} 週{DAY_NAMES[d]}", callback_data=f"ntf:d:{d}")
+        for d in range(4, 7)
+    ]
+    return InlineKeyboardMarkup([
+        row1,
+        row2,
+        [
+            InlineKeyboardButton("平日 (一~五)", callback_data="ntf:preset:wd"),
+            InlineKeyboardButton("每天", callback_data="ntf:preset:all"),
+            InlineKeyboardButton("週末 (六日)", callback_data="ntf:preset:we"),
+        ],
+        [
+            InlineKeyboardButton("⬅️ 重選縣市", callback_data="ntf:new"),
+            InlineKeyboardButton("下一步：選時間 ➡️", callback_data="ntf:next_time"),
+        ],
+    ])
+
+
+def notify_time_inline() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("07:00", callback_data="ntf:t:07:00"),
+            InlineKeyboardButton("07:30", callback_data="ntf:t:07:30"),
+            InlineKeyboardButton("08:00", callback_data="ntf:t:08:00"),
+        ],
+        [
+            InlineKeyboardButton("12:00", callback_data="ntf:t:12:00"),
+            InlineKeyboardButton("17:30", callback_data="ntf:t:17:30"),
+            InlineKeyboardButton("21:00", callback_data="ntf:t:21:00"),
+        ],
+        [InlineKeyboardButton("⌨️ 自行輸入時間（例：07:15）", callback_data="ntf:custom_time")],
+        [InlineKeyboardButton("⬅️ 返回排程清單", callback_data="ntf:list")],
     ])
 
 
@@ -705,6 +822,8 @@ async def send_health(target_msg):
     admin_count = len(get_admin_ids())
     env_admin = f"✅ ({admin_count} 人)" if admin_count else "❌"
     env_data_dir = f"<code>{html.escape(str(data_dir))}</code>"
+    gist_txt = "✅ 已啟用（重啟自動還原）" if is_cloud_sync_enabled() else "⚪ 未設定"
+    sched_cnt = get_total_schedule_count()
     mode_txt = "⚡ Webhook（自動喚醒／零衝突）" if _get_webhook_url() else "🔄 Polling"
 
     text = (
@@ -723,9 +842,11 @@ async def send_health(target_msg):
         f"• 上次拉取：{age_txt}（TTL {cache['ttl_sec']} 秒）\n"
         f"• 資料發布時間：<code>{html.escape(cache['publishtime'] or '無')}</code>"
         "</blockquote>\n"
-        "💾 <b>環境與儲存檢查</b>\n"
+        "💾 <b>環境、雲端備份與排程檢查</b>\n"
         "<blockquote>"
         f"• 環境變數：MOENV {env_moenv} ｜ TG {env_tg} ｜ ADMIN {env_admin}\n"
+        f"• 雲端同步（Gist）：{gist_txt}\n"
+        f"• 啟用中定時排程：<b>{sched_cnt}</b> 組\n"
         f"• 資料目錄：{env_data_dir}（{'✅ 可寫入' if writable else '❌ 不可寫入'}）"
         "</blockquote>"
     )
@@ -854,6 +975,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• /overview — 全臺 22 縣市平均 AQI 總覽長條圖\n"
         "• /rank — 全臺空氣最佳／最差 Top 5 紅黑榜\n"
         "• /fav — 查看我的關注縣市總覽\n"
+        "• /notify — 設定每週固定時間自動推播空品通知\n"
         "• /guide — 空品分級標準、6 大污染物與防護小百科\n"
         "• /privacy — 查看隱私權與資料安全說明\n"
         "• 傳送 GPS 定位 — 自動找離你最近的 3 座官方測站"
@@ -870,6 +992,18 @@ async def guide_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _format_guide_html("aqi"),
         parse_mode=ParseMode.HTML,
         reply_markup=guide_tabs_inline("aqi"),
+    )
+
+
+async def notify_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if await _check_maintenance(update.message, user_id):
+        return
+    _notify_drafts.pop(user_id, None)
+    await update.message.reply_text(
+        _format_notify_list_html(user_id),
+        parse_mode=ParseMode.HTML,
+        reply_markup=notify_list_inline(user_id),
     )
 
 
@@ -1193,6 +1327,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode=ParseMode.HTML,
             )
             async def _delayed_exit():
+                await asyncio.to_thread(flush_now)
                 await asyncio.sleep(1.0)
                 logger.warning("管理員透過 Telegram 觸發遠端重啟，即將結束行程讓雲端平台自動重啟。")
                 os._exit(1)
@@ -1248,6 +1383,101 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if tab not in ("aqi", "pollutants", "tips"):
             tab = "aqi"
         await _edit_or_reply(q.message, _format_guide_html(tab), guide_tabs_inline(tab))
+    elif data.startswith("ntf:"):
+        parts = data.split(":", 2)
+        act = parts[1]
+        arg = parts[2] if len(parts) > 2 else ""
+        if act == "list":
+            _notify_drafts.pop(user_id, None)
+            await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+        elif act == "new":
+            _notify_drafts[user_id] = {"county": None, "days": {0, 1, 2, 3, 4}, "awaiting_time": False}
+            await _edit_or_reply(
+                q.message,
+                "⏰ <b>新增定時通知（步驟 1/3）</b>\n請選擇要追蹤的 <b>區域／縣市</b>：",
+                notify_region_inline(),
+            )
+        elif act == "r" and arg in REGIONS:
+            rname, _ = REGIONS[arg]
+            await _edit_or_reply(
+                q.message,
+                f"⏰ <b>新增定時通知（步驟 1/3）</b>\n📌 <b>{rname}</b> — 請選擇縣市：",
+                notify_counties_inline(arg),
+            )
+        elif act == "c":
+            draft = _notify_drafts.setdefault(user_id, {"county": arg, "days": {0, 1, 2, 3, 4}, "awaiting_time": False})
+            draft["county"] = arg
+            draft["awaiting_time"] = False
+            await _edit_or_reply(
+                q.message,
+                f"⏰ <b>新增定時通知（步驟 2/3）</b>\n已選縣市：<b>{html.escape(arg)}</b>\n請勾選 <b>每週要通知的星期</b>（目前：{format_days_label(list(draft['days']))}）：",
+                notify_days_inline(draft["days"]),
+            )
+        elif act == "d" and arg.isdigit():
+            draft = _notify_drafts.get(user_id)
+            if not draft or not draft.get("county"):
+                await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+                return
+            d_idx = int(arg)
+            if d_idx in draft["days"]:
+                draft["days"].remove(d_idx)
+            else:
+                draft["days"].add(d_idx)
+            await _edit_or_reply(
+                q.message,
+                f"⏰ <b>新增定時通知（步驟 2/3）</b>\n已選縣市：<b>{html.escape(draft['county'])}</b>\n請勾選 <b>每週要通知的星期</b>（目前：{format_days_label(list(draft['days']))}）：",
+                notify_days_inline(draft["days"]),
+            )
+        elif act == "preset":
+            draft = _notify_drafts.get(user_id)
+            if not draft or not draft.get("county"):
+                await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+                return
+            if arg == "wd":
+                draft["days"] = {0, 1, 2, 3, 4}
+            elif arg == "all":
+                draft["days"] = {0, 1, 2, 3, 4, 5, 6}
+            elif arg == "we":
+                draft["days"] = {5, 6}
+            await _edit_or_reply(
+                q.message,
+                f"⏰ <b>新增定時通知（步驟 2/3）</b>\n已選縣市：<b>{html.escape(draft['county'])}</b>\n請勾選 <b>每週要通知的星期</b>（目前：{format_days_label(list(draft['days']))}）：",
+                notify_days_inline(draft["days"]),
+            )
+        elif act == "next_time":
+            draft = _notify_drafts.get(user_id)
+            if not draft or not draft.get("county") or not draft.get("days"):
+                await q.message.reply_text("⚠️ 請至少勾選一天再繼續！")
+                return
+            await _edit_or_reply(
+                q.message,
+                f"⏰ <b>新增定時通知（步驟 3/3）</b>\n縣市：<b>{html.escape(draft['county'])}</b>｜{format_days_label(list(draft['days']))}\n請選擇 <b>通知時間（臺灣時間 UTC+8）</b>：",
+                notify_time_inline(),
+            )
+        elif act == "custom_time":
+            draft = _notify_drafts.get(user_id)
+            if not draft or not draft.get("county"):
+                await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+                return
+            draft["awaiting_time"] = True
+            await q.message.reply_text(
+                f"⌨️ 請直接輸入 <b>24 小時制時間（臺灣時間）</b>，例如 <code>07:15</code> 或 <code>18:30</code>：",
+                parse_mode=ParseMode.HTML,
+            )
+        elif act == "t":
+            draft = _notify_drafts.pop(user_id, None)
+            if not draft or not draft.get("county"):
+                await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+                return
+            ok, msg_txt, _ = add_schedule(user_id, draft["county"], list(draft["days"]), arg)
+            prefix = f"✅ {msg_txt}\n\n" if ok else f"⚠️ {msg_txt}\n\n"
+            await _edit_or_reply(q.message, prefix + _format_notify_list_html(user_id), notify_list_inline(user_id))
+        elif act == "tog":
+            toggle_schedule(user_id, arg)
+            await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+        elif act == "del":
+            delete_schedule(user_id, arg)
+            await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
     elif data == "pol_menu":
         await _edit_or_reply(
             q.message,
@@ -1399,6 +1629,27 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     if await _check_maintenance(update.message, user_id):
         return
+
+    draft = _notify_drafts.get(user_id)
+    if draft and draft.get("awaiting_time") and draft.get("county"):
+        parsed = parse_time_str(text)
+        if not parsed:
+            await update.message.reply_text(
+                "⚠️ 時間格式不正確，請輸入 24 小時制（例：<code>07:15</code> 或 <code>18:30</code>），或點下方按鈕：",
+                parse_mode=ParseMode.HTML,
+                reply_markup=notify_time_inline(),
+            )
+            return
+        _notify_drafts.pop(user_id, None)
+        ok, msg_txt, _ = add_schedule(user_id, draft["county"], list(draft["days"]), parsed)
+        prefix = f"✅ {msg_txt}\n\n" if ok else f"⚠️ {msg_txt}\n\n"
+        await update.message.reply_text(
+            prefix + _format_notify_list_html(user_id),
+            parse_mode=ParseMode.HTML,
+            reply_markup=notify_list_inline(user_id),
+        )
+        return
+
     if "紅黑榜" in text:
         await send_rank(update.message, user_id)
         return
@@ -1434,6 +1685,41 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_county_dashboard(update.message, user_id, text)
 
 
+async def _schedule_loop(app: Application):
+    while True:
+        try:
+            due = await asyncio.to_thread(pop_due_schedules)
+            if due:
+                all_sites = await asyncio.to_thread(fetch_all)
+                for uid, sched in due:
+                    county = sched["county"]
+                    sites = [s for s in all_sites if s["county"] == county]
+                    if not sites:
+                        continue
+                    header = f"⏰ <b>定時空品提醒（{format_days_label(sched['days'])} {sched['time']}）</b>\n\n"
+                    body = format_county_html(sites, all_sites)
+                    try:
+                        await app.bot.send_message(
+                            chat_id=uid,
+                            text=header + body,
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=InlineKeyboardMarkup([
+                                [
+                                    InlineKeyboardButton(f"📊 查看 {county} 完整圖表", callback_data=f"county:{county}"),
+                                    InlineKeyboardButton("⏰ 管理通知", callback_data="ntf:list"),
+                                ]
+                            ]),
+                        )
+                    except Exception as exc:
+                        logger.warning("推播定時通知給 %s 失敗：%s", uid, exc)
+                    await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.warning("定時通知排程檢查例外：%s", exc)
+        await asyncio.sleep(20)
+
+
 async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await _check_maintenance(update.message, update.effective_user.id):
         return
@@ -1467,12 +1753,16 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def post_init(app: Application):
-    global _bot_ready, _conflict_streak
+    global _bot_ready, _conflict_streak, _scheduler_started
     _bot_ready = True
     _conflict_streak = 0
+    if not _scheduler_started:
+        _scheduler_started = True
+        asyncio.create_task(_schedule_loop(app))
     await app.bot.set_my_commands([
         BotCommand("start", "開啟互動主選單與功能介紹"),
         BotCommand("pollutant", "依指定污染物查詢（PM2.5/PM10/O3/NO2/SO2/CO）"),
+        BotCommand("notify", "設定每週固定時間自動推播空品通知"),
         BotCommand("overview", "全臺 22 縣市平均 AQI 總覽圖"),
         BotCommand("rank", "全臺即時空氣品質紅黑榜 Top 5"),
         BotCommand("compare", "雙城空品 PK（支援互動選單）"),
@@ -1545,6 +1835,7 @@ def _build_application(use_webhook: bool) -> Application:
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("guide", guide_cmd))
+    app.add_handler(CommandHandler("notify", notify_cmd))
     app.add_handler(CommandHandler("privacy", privacy_cmd))
     app.add_handler(CommandHandler("rank", rank_cmd))
     app.add_handler(CommandHandler("overview", overview_cmd))
@@ -1637,6 +1928,7 @@ async def _run_webhook(app: Application, base_url: str, port: int) -> None:
                 await asyncio.sleep(3)
 
         await stop_event.wait()
+        await asyncio.to_thread(flush_now)
         await app.stop()
     http_server.stop()
 
@@ -1645,6 +1937,8 @@ def main():
     global _bot_app
     if not TOKEN:
         raise RuntimeError("找不到 TELEGRAM_TOKEN，請檢查 .env 檔")
+
+    pull_all_from_gist(get_data_dir())
 
     webhook_url = _get_webhook_url()
     if webhook_url:

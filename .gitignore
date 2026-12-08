@@ -17,6 +17,7 @@ build/
 # Runtime / generated data
 favorites.json
 usage_stats.json
+schedules.json
 *.tmp
 *.csv
 *.png

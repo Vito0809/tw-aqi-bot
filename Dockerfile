@@ -8,7 +8,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY aqi_api.py chart.py bot.py storage.py stats.py analyze.py ./
+COPY aqi_api.py chart.py bot.py storage.py stats.py cloud_sync.py scheduler.py analyze.py ./
 RUN chmod 777 /app
 
 ENV PYTHONUNBUFFERED=1

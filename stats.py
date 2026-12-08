@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import threading
 
+from cloud_sync import push_file_async
+
 logger = logging.getLogger(__name__)
 
 TW_TZ = timezone(timedelta(hours=8))
@@ -82,10 +84,12 @@ def _load_locked(path: Path) -> dict:
 
 def _save_safe(path: Path, snapshot: dict) -> bool:
     try:
+        content = json.dumps(snapshot, ensure_ascii=False, indent=2)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = path.with_suffix(".json.tmp")
-        tmp_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.write_text(content, encoding="utf-8")
         os.replace(tmp_path, path)
+        push_file_async("usage_stats.json", content)
         return True
     except Exception as exc:
         logger.warning("寫入使用統計檔失敗（不影響正常查詢）：%s", exc)

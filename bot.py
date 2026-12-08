@@ -243,7 +243,7 @@ async def _edit_or_reply(msg, text: str, reply_markup: InlineKeyboardMarkup):
 def quick_reply_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         [
-            [KeyboardButton("📍 傳送定位找最近測站", request_location=True)],
+            [KeyboardButton("📍 傳送定位找最近測站", request_location=True), "🧪 污染物查詢"],
             ["臺中市", "臺北市", "⭐ 我的關注", "🏆 紅黑榜"],
         ],
         resize_keyboard=True,
@@ -693,9 +693,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🌏 <b>臺灣空品專業監測儀表板</b>\n"
         "<blockquote>"
         "• <b>深色 3 合 1 儀表板圖表</b>：AQI 分級＋PM2.5＋區域多污染物\n"
+        "• <b>依污染物專項查詢</b>：自由切換 PM2.5 / PM10 / O₃ / NO₂ / SO₂ / CO\n"
         "• <b>生活情境 5 星評分</b>：慢跑運動／陽台曬衣／過敏友善／開窗通風\n"
         "• <b>GPS 定位最近 3 站</b>：地球球面距離精準找站\n"
-        "• <b>雙城 PK 對比</b>：輸入 <code>台北 vs 台中</code> 立刻開戰\n"
+        "• <b>雙城 PK 對比</b>：按鈕挑選縣市或輸入 <code>台北 vs 台中</code>\n"
         "• <b>全臺 22 縣市總覽 & 紅黑榜</b>＋<b>個人關注清單</b>"
         "</blockquote>"
         "👇 點下方區域選單，或直接傳送定位／輸入縣市名稱："
@@ -1150,6 +1151,13 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if "總覽" in text:
         await send_overview(update.message, user_id)
+        return
+    if "污染物" in text:
+        await update.message.reply_text(
+            "🧪 <b>依污染物即時監測</b>\n請選擇要查看的污染物：",
+            parse_mode=ParseMode.HTML,
+            reply_markup=pollutant_menu_inline(),
+        )
         return
 
     pol_key = normalize_pollutant(text)

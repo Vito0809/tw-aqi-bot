@@ -70,6 +70,7 @@ tw-aqi-bot/
    - 在 Render 的 **Environment Variables** 新增 `MOENV_API_KEY` 與 `TELEGRAM_TOKEN`。
    - 若要啟用管理員指令，部署後先傳 `/myid` 給機器人查出自己的數字 ID，再新增 `ADMIN_USER_ID`（需要多位管理員可直接新增 `ADMIN_USER_ID_2`、`ADMIN_USER_ID_3`…）。
    - 若要在免費版重啟後自動保留關注清單、統計與定時通知，可建立一個 GitHub Secret Gist 並新增 `GIST_ID` 與 `GIST_TOKEN`（僅需勾選 `gist` 權限），機器人開機時會自動還原資料。
+   - 若要啟用 AI 問答，到 [Groq Console](https://console.groq.com/) 申請免費 API Key 後新增 `LLM_API_KEY`（`LLM_BASE_URL`、`LLM_MODEL` 可不填，預設使用 Groq 的 `openai/gpt-oss-120b`）。
 3. **Webhook 模式與防休眠設定**
    - 初期使用 Polling 模式在 Render 免費版上容易遇到部署切換衝突或連線停擺，因此程式會自動偵測 Render 提供的 `RENDER_EXTERNAL_URL` 切換成 **Webhook 模式**（搭配 `X-Telegram-Bot-Api-Secret-Token` 驗證）。
    - Render 免費版連續 15 分鐘沒有 HTTP 請求會自動休眠；若休眠後有使用者傳訊，Webhook 會自動觸發喚醒，但首次冷啟動約需等待 **30～50 秒**，醒來後即恢復秒回。若希望隨時都能立即回應，可搭配免費免卡的 [UptimeRobot](https://uptimerobot.com/) 建立一個 `HTTP(s)` 監控，設定每 5 分鐘請求一次 Render 網址即可避免進入休眠、維持 24 小時在線。
@@ -79,6 +80,7 @@ tw-aqi-bot/
 本專案以「最小資料蒐集」為原則保護使用者隱私：
 
 - **不記錄個資與對話內容**：不會儲存使用者的姓名、Telegram 帳號（username）、手機號碼或任何輸入的訊息文字。
+- **AI 問答例外說明**：使用 `/ask`、`/chat` 時，提問內容會傳送給第三方模型服務（預設 Groq）產生回覆；連續對話的上下文只暫存在記憶體，結束對話或重啟後即清除，不會寫入檔案。
 - **GPS 定位即用即丟**：傳送的經緯度僅在記憶體中即時以 Haversine 公式計算與測站的距離，計算完即釋放，不會寫入檔案或留存歷史軌跡。
 - **匿名使用統計**：僅紀錄匿名的數字 `user_id` 與縣市查詢次數作為系統統計與關注清單使用，無法對應到真實身分。
 - **金鑰與連線保護**：所有 API Key、Bot Token 與管理員設定皆透過環境變數管理，不留存於程式碼；雲端 Webhook 全程透過 HTTPS 傳輸，並驗證 `X-Telegram-Bot-Api-Secret-Token` 防止偽造請求。

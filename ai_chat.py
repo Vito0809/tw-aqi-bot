@@ -45,6 +45,37 @@ def clear_history(user_id: int) -> None:
         _histories.pop(user_id, None)
 
 
+_WMO = {0: "晴", 1: "大致晴朗", 2: "多雲", 3: "陰", 45: "霧", 48: "霧", 51: "毛毛雨", 53: "毛毛雨", 55: "毛毛雨",
+        61: "小雨", 63: "中雨", 65: "大雨", 80: "陣雨", 81: "陣雨", 82: "強陣雨", 95: "雷雨", 96: "雷雨", 99: "雷雨"}
+
+
+def _fetch_weather(lat: float, lon: float) -> str:
+    try:
+        r = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat, "longitude": lon, "timezone": "Asia/Taipei", "forecast_days": 2,
+                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m",
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+            },
+            timeout=(3, 5),
+        )
+        r.raise_for_status()
+        d = r.json()
+    except Exception:
+        return ""
+    c, dy = d.get("current", {}), d.get("daily", {})
+    out = (f"現在 {_WMO.get(c.get('weather_code'), '—')}，{c.get('temperature_2m')}°C"
+           f"（體感 {c.get('apparent_temperature')}°C），濕度 {c.get('relative_humidity_2m')}%，風速 {c.get('wind_speed_10m')} km/h")
+    for i, label in enumerate(["今天", "明天"]):
+        try:
+            out += (f"；{label} {_WMO.get(dy['weather_code'][i], '—')} {dy['temperature_2m_min'][i]}~{dy['temperature_2m_max'][i]}°C"
+                    f"，降雨機率 {dy['precipitation_probability_max'][i]}%")
+        except (KeyError, IndexError, TypeError):
+            pass
+    return out
+
+
 def _extract_aqi_context(question: str) -> str:
     norm_q = normalize_county(question)
     matched_counties = [c for c in _ALL_COUNTIES if c[:2] in norm_q or c in norm_q]
@@ -70,6 +101,11 @@ def _extract_aqi_context(question: str) -> str:
             avg_pm = round(sum(pms) / len(pms), 1) if pms else "無"
             avg_o3 = round(sum(o3s) / len(o3s), 1) if o3s else "無"
             lines.append(f"{county}：平均 AQI {avg_aqi}、PM2.5 {avg_pm} μg/m³、O3 {avg_o3} ppb（共 {len(sites)} 站）")
+            pts = [(x["lat"], x["lon"]) for x in sites if x.get("lat") is not None and x.get("lon") is not None]
+            if pts:
+                w = _fetch_weather(sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+                if w:
+                    lines.append(f"{county}天氣（Open-Meteo）：{w}")
     else:
         rows = get_county_summary(all_sites)
         if rows:
@@ -97,10 +133,13 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
 
     aqi_ctx = _extract_aqi_context(question)
     system_prompt = (
-        "你是臺灣空氣品質查詢 Telegram 機器人的 AI 助手，請使用自然、簡潔的繁體中文回答。"
-        "如果使用者詢問天氣空品、運動、曬衣、過敏或防護建議，請優先依據以下即時環境部數據回答，不要編造數字；"
-        "回覆控制在 250 字以內，語氣親切清楚。\n\n"
-        f"[即時空品參考]\n{aqi_ctx}"
+        "你是 Telegram 機器人裡的 AI 助手，主要專長是臺灣空氣品質，但也可以回答一般問題"
+        "（天氣、生活、學習、程式、閒聊等），請用自然、簡潔的繁體中文回答。\n"
+        "規則：1. 問到空品或天氣時，以下方即時資料為準，不要編造數字；"
+        "2. 問天氣但沒說縣市、或下方沒有該地天氣資料時，請使用者補上縣市，不要猜；"
+        "3. 不知道或無法取得的即時資訊（新聞、股價等）就直接說明，不要亂編；"
+        "4. 回覆控制在 300 字以內。\n\n"
+        f"[即時資料參考]\n{aqi_ctx}"
     )
 
     messages = [{"role": "system", "content": system_prompt}]

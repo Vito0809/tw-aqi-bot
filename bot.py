@@ -1062,6 +1062,35 @@ async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _reply_ai(update.message, user_id, question, markup)
 
 
+def _format_ai_html(raw: str) -> str:
+    text = raw[:3500] + ("…" if len(raw) > 3500 else "")
+    slots: list[str] = []
+
+    def _hold(snippet: str) -> str:
+        idx = len(slots)
+        slots.append(snippet)
+        return f"\x00SLOT{idx}\x00"
+
+    text = re.sub(
+        r"```(?:\w+)?\n?(.*?)```",
+        lambda m: _hold(f"<pre>{html.escape(m.group(1).strip())}</pre>"),
+        text,
+        flags=re.S,
+    )
+    text = re.sub(
+        r"`([^`\n]+)`",
+        lambda m: _hold(f"<code>{html.escape(m.group(1))}</code>"),
+        text,
+    )
+    text = html.escape(text)
+    text = re.sub(r"(?m)^#{1,6}\s+(.+)$", r"<b>\1</b>", text)
+    text = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", text)
+    text = re.sub(r"(?m)^\s*[-*]\s+", "• ", text)
+    for i, val in enumerate(slots):
+        text = text.replace(f"\x00SLOT{i}\x00", val)
+    return text
+
+
 async def _reply_ai(message, user_id: int, question: str, markup: InlineKeyboardMarkup):
     placeholder = await message.reply_text("🤖 思考中…")
     try:
@@ -1070,12 +1099,15 @@ async def _reply_ai(message, user_id: int, question: str, markup: InlineKeyboard
         logger.error("AI 回覆例外：%s", exc, exc_info=exc)
         reply = f"⚠️ AI 處理時發生錯誤（{type(exc).__name__}），請稍後再試。"
     _track_query(user_id)
-    safe_reply = html.escape(reply[:3600] + ("…" if len(reply) > 3600 else ""))
-    final_html = f"🤖 <b>AI 回覆</b>\n{safe_reply}"
+    final_html = f"🤖 <b>AI 回覆</b>\n{_format_ai_html(reply)}"
     try:
         await placeholder.edit_text(final_html, parse_mode=ParseMode.HTML, reply_markup=markup)
     except Exception:
-        await message.reply_text(final_html, parse_mode=ParseMode.HTML, reply_markup=markup)
+        fallback = f"🤖 AI 回覆\n{reply[:3500]}"
+        try:
+            await placeholder.edit_text(fallback, reply_markup=markup)
+        except Exception:
+            await message.reply_text(fallback, reply_markup=markup)
 
 
 async def chat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):

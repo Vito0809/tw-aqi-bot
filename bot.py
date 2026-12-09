@@ -65,7 +65,15 @@ from chart import (
 )
 from ai_chat import ask_llm, clear_history, get_llm_base_url, get_llm_model, is_llm_enabled
 from cloud_sync import flush_now, is_cloud_sync_enabled, pull_all_from_gist
-from monitor import check_llm_health, get_email_backend, is_email_alert_enabled, report_issue
+from monitor import (
+    check_llm_health,
+    get_digest_interval_hours,
+    get_email_backend,
+    install_log_buffer,
+    is_email_alert_enabled,
+    report_issue,
+    send_log_digest,
+)
 from scheduler import (
     DAY_NAMES,
     add_schedule,
@@ -96,6 +104,7 @@ load_dotenv()
 TOKEN = os.getenv("TELEGRAM_TOKEN_V2") or os.getenv("TELEGRAM_TOKEN")
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
+install_log_buffer()
 logger = logging.getLogger(__name__)
 
 BOT_START_MONOTONIC = time.monotonic()
@@ -109,6 +118,7 @@ _ai_chat_users: set[int] = get_ai_chat_users()
 _bg_tasks: set[asyncio.Task] = set()
 _scheduler_task: asyncio.Task | None = None
 _monitor_task: asyncio.Task | None = None
+_digest_task: asyncio.Task | None = None
 _bot_app: Application | None = None
 _bot_ready = False
 _conflict_streak = 0
@@ -1319,6 +1329,34 @@ async def test_alert_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+def _build_digest_status() -> str:
+    cache = get_cache_info()
+    uptime = _format_uptime(time.monotonic() - BOT_START_MONOTONIC)
+    mode = "Webhook" if _get_webhook_url() else "Polling"
+    llm = get_llm_model() if is_llm_enabled() else "未啟用"
+    return (
+        f"運行模式：{mode}｜持續運行：{uptime}\n"
+        f"環境部快取：{cache['station_count']} 站（{'降級快取' if cache['stale'] else '正常'}）\n"
+        f"AI 模型：{llm}｜啟用排程：{get_total_schedule_count()} 組"
+    )
+
+
+async def send_logs_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await update.message.chat.send_action(ChatAction.TYPING)
+    ok, detail, counts = await asyncio.to_thread(send_log_digest, _build_digest_status())
+    hours = get_digest_interval_hours()
+    sched_hint = f"每 {hours:g} 小時自動寄送" if hours > 0 else "已停用定時寄送"
+    await update.message.reply_text(
+        "📬 <b>日誌匯總寄送結果</b>\n"
+        f"• 狀態：{'✅' if ok else '❌'} {html.escape(detail)}\n"
+        f"• 本期日誌：ERROR {counts['error']} ｜ WARNING {counts['warning']} ｜ INFO {counts['info']}\n"
+        f"• 排程設定：{sched_hint}",
+        parse_mode=ParseMode.HTML,
+    )
+
+
 async def maintenance_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global _maintenance_enabled, _maintenance_msg
     if not await _require_admin(update):
@@ -1981,8 +2019,26 @@ async def _health_monitor_loop():
         await asyncio.sleep(1800)
 
 
+async def _log_digest_loop():
+    while True:
+        hours = get_digest_interval_hours()
+        if hours <= 0:
+            await asyncio.sleep(3600)
+            continue
+        await asyncio.sleep(hours * 3600)
+        try:
+            if is_email_alert_enabled():
+                ok, detail, _ = await asyncio.to_thread(send_log_digest, _build_digest_status())
+                if not ok:
+                    logger.warning("定期日誌匯總寄送失敗：%s", detail)
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.warning("定期日誌匯總例外：%s", exc)
+
+
 async def post_init(app: Application):
-    global _bot_ready, _conflict_streak, _scheduler_task, _monitor_task
+    global _bot_ready, _conflict_streak, _scheduler_task, _monitor_task, _digest_task
     _bot_ready = True
     _conflict_streak = 0
     _ai_chat_users.update(get_ai_chat_users())
@@ -1990,6 +2046,8 @@ async def post_init(app: Application):
         _scheduler_task = asyncio.create_task(_schedule_loop(app))
     if _monitor_task is None or _monitor_task.done():
         _monitor_task = asyncio.create_task(_health_monitor_loop())
+    if _digest_task is None or _digest_task.done():
+        _digest_task = asyncio.create_task(_log_digest_loop())
     await app.bot.set_my_commands([
         BotCommand("start", "開啟互動主選單與功能介紹"),
         BotCommand("pollutant", "依指定污染物查詢（PM2.5/PM10/O3/NO2/SO2/CO）"),
@@ -2090,6 +2148,7 @@ def _build_application(use_webhook: bool) -> Application:
     app.add_handler(CommandHandler("maintenance", maintenance_cmd))
     app.add_handler(CommandHandler("reset_stats", reset_stats_cmd))
     app.add_handler(CommandHandler("test_alert", test_alert_cmd))
+    app.add_handler(CommandHandler("send_logs", send_logs_cmd))
     app.add_handler(CommandHandler("restart", restart_cmd))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.LOCATION, handle_location))
@@ -2177,6 +2236,8 @@ async def _run_webhook(app: Application, base_url: str, port: int) -> None:
             _scheduler_task.cancel()
         if _monitor_task is not None and not _monitor_task.done():
             _monitor_task.cancel()
+        if _digest_task is not None and not _digest_task.done():
+            _digest_task.cancel()
         await asyncio.to_thread(flush_now)
         await app.stop()
     http_server.stop()

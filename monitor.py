@@ -1,3 +1,4 @@
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import html
@@ -15,9 +16,15 @@ logger = logging.getLogger(__name__)
 
 TW_TZ = timezone(timedelta(hours=8))
 ALERT_COOLDOWN_SEC = 600.0
+DEFAULT_DIGEST_HOURS = 6.0
+_NOISY_LOGGERS = ("httpx", "httpcore", "tornado.access")
 
 _lock = threading.Lock()
 _last_sent: dict[str, float] = {}
+_log_lock = threading.Lock()
+_log_buffer: deque[tuple[str, str, str]] = deque(maxlen=500)
+_digest_window_start: str = ""
+_handler_installed = False
 
 
 def _now_tw() -> str:
@@ -204,3 +211,86 @@ def check_llm_health(base_url: str, api_key: str) -> tuple[bool, str]:
         return False, f"HTTP {resp.status_code}"
     except Exception as exc:
         return False, str(exc)
+
+
+class _RingLogHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno < logging.WARNING and record.name.startswith(_NOISY_LOGGERS):
+            return
+        try:
+            msg = record.getMessage()
+            if record.exc_info:
+                exc_type, exc_val, _ = record.exc_info
+                if exc_type is not None:
+                    msg = f"{msg} | {exc_type.__name__}: {exc_val}"
+            ts = datetime.fromtimestamp(record.created, tz=TW_TZ).strftime("%m-%d %H:%M:%S")
+            with _log_lock:
+                _log_buffer.append((ts, record.levelname, msg[:300]))
+        except Exception:
+            pass
+
+
+def install_log_buffer() -> None:
+    global _handler_installed, _digest_window_start
+    with _log_lock:
+        if _handler_installed:
+            return
+        _digest_window_start = _now_tw()
+        handler = _RingLogHandler()
+        handler.setLevel(logging.INFO)
+        logging.getLogger().addHandler(handler)
+        _handler_installed = True
+
+
+def get_digest_interval_hours() -> float:
+    raw = os.getenv("LOG_DIGEST_HOURS", "").strip()
+    if not raw:
+        return DEFAULT_DIGEST_HOURS
+    try:
+        val = float(raw)
+        return max(0.0, val)
+    except ValueError:
+        return DEFAULT_DIGEST_HOURS
+
+
+def send_log_digest(status_summary: str = "") -> tuple[bool, str, dict[str, int]]:
+    global _digest_window_start
+    now_str = _now_tw()
+    with _log_lock:
+        entries = list(_log_buffer)
+        window_start = _digest_window_start or now_str
+
+    err_lines = [f"[{ts}] [{lv}] {m}" for ts, lv, m in entries if lv in ("ERROR", "CRITICAL")]
+    warn_lines = [f"[{ts}] [{lv}] {m}" for ts, lv, m in entries if lv == "WARNING"]
+    info_lines = [f"[{ts}] [{lv}] {m}" for ts, lv, m in entries if lv == "INFO"]
+    counts = {"error": len(err_lines), "warning": len(warn_lines), "info": len(info_lines)}
+
+    if not is_email_alert_enabled():
+        return False, "未設定 Email 告警環境變數", counts
+
+    parts = [
+        "tw-aqi-bot 定期日誌匯總報告",
+        f"統計區間（UTC+8）：{window_start} ～ {now_str}",
+        f"日誌統計：ERROR {counts['error']} 筆 ｜ WARNING {counts['warning']} 筆 ｜ INFO {counts['info']} 筆",
+    ]
+    if status_summary:
+        parts.append(f"\n[系統狀態]\n{status_summary}")
+
+    issues = err_lines + warn_lines
+    if issues:
+        parts.append("\n[錯誤與警告紀錄（最多顯示近期 60 筆）]\n" + "\n".join(issues[-60:]))
+    else:
+        parts.append("\n[錯誤與警告紀錄]\n本區間內無錯誤或警告。")
+
+    if info_lines:
+        parts.append("\n[近期系統紀錄（最多顯示 30 筆）]\n" + "\n".join(info_lines[-30:]))
+
+    body = "\n".join(parts) + "\n"
+    tag = f"異常 {len(issues)} 筆" if issues else "運作正常"
+    subject = f"[tw-aqi-bot 日誌匯總] {tag}（{now_str[:16]}）"
+    ok, detail = send_email_alert(subject, body)
+    if ok:
+        with _log_lock:
+            _log_buffer.clear()
+            _digest_window_start = now_str
+    return ok, detail, counts

@@ -1,95 +1,132 @@
-# tw-aqi-bot
+# 臺灣即時空氣品質 Telegram 機器人（@tw_aqi_helper_bot）
 
-串接環境部開放資料的臺灣即時空氣品質查詢 Telegram 機器人（`@tw_aqi_helper_bot`）。
+串接環境部開放資料平臺（`aqx_p_432`）的即時空氣品質查詢、視覺化圖表、每週定時推播、開源大模型問答與全系統自癒監控機器人，以 Docker 部署於 Render 24 小時穩定運行。
 
-## 功能簡介
+## 核心功能
 
-- 查詢全臺 22 縣市與 84 座測站即時 AQI、PM2.5、PM10、O3、NO2 等數據，並自動畫出統計圖表
-- 可單獨選取不同污染物（PM2.5、PM10、O3、NO2、SO2、CO）查看全臺排行或單一縣市各測站圖表（`/pollutant`）
-- 支援點選分區選單或直接輸入縣市／測站名稱（自動處理「台／臺」）
-- 傳送 GPS 定位，利用 Haversine 公式計算距離並找出最近的 3 座測站
-- 雙城空品比較（`/compare` 或輸入 `台北 vs 高雄`，也可直接用按鈕選縣市）
-- 依即時空品與風速提供運動、曬衣、過敏、開窗等生活建議
-- 全臺 22 縣市平均總覽（`/overview`）、紅黑榜（`/rank`）、個人關注清單（`/fav`）
-- 支援自訂每週固定星期與時間的自動空品推播通知（`/notify`）
-- 內建開源大模型 AI 問答與連續對話功能（`/ask`、`/chat`，結合即時環境部空品數據）
-- 內建空品分級標準、6 大污染物與防護建議小百科（`/guide`）
-- 管理員統計、自動巡檢與維護工具（`/admin`、`/stats`、`/trend`、`/export_stats`、`/test_alert`、`/send_logs`、`/restart` 等，支援異常告警與每 6 小時 Email 日誌匯總，需設定 `ADMIN_USER_ID`）
+- **即時空品與視覺化圖表**：支援依縣市、單一測站或 GPS 定位查詢 AQI、PM2.5、PM10、O3、NO2、SO2、CO 與風速風向，自動產出繁體中文 PNG 圖表（含 `Noto Sans CJK` 字型）。
+- **多維度比較與排行**：提供全臺 22 縣市總覽圖（`/overview`）、紅黑榜 Top 5（`/rank`）、雙城 PK（`/compare`）、指定污染物排行（`/pollutant`）與個人關注縣市清單（`/fav`）。
+- **每週定時推播**：透過 `/notify` 設定指定星期與時間（UTC+8），由背景排程引擎自動推播空品摘要。
+- **開源大模型問答**：支援 `/ask` 單次提問與 `/chat` 連續對話，當問題涉及空氣品質時自動注入對應縣市或測站的即時數據。
+- **全系統自動檢測與自我修復（Self-Healing）**：背景巡檢與執行期錯誤攔截涵蓋環境部 API、AI 模型、本機 JSON 儲存、Gist 雲端同步、Telegram Webhook 與背景工作迴圈。
 
-## 系統架構
-
-```mermaid
-flowchart LR
-    U["使用者 (Telegram)"] <-->|"HTTPS Webhook"| TG["Telegram Bot API"]
-    TG <-->|"POST /webhook + Secret Token"| R["Render Web Service (Docker)"]
-    R <-->|"aqx_p_432 (60s 快取)"| MOENV["環境部開放資料平臺"]
-    R <-->|"重啟自動備份還原"| GIST["GitHub Secret Gist"]
-    UR["UptimeRobot (每 5 分鐘)"] -->|"GET / 健康檢查"| R
-```
-
-## 檔案說明
+## 系統架構與檔案說明
 
 ```text
 tw-aqi-bot/
-├── bot.py            # Telegram 機器人主程式（支援 Webhook / Polling）
-├── aqi_api.py        # 環境部 API 串接、快取與資料整理
-├── chart.py          # Matplotlib 繪圖
-├── analyze.py        # pandas 資料分析腳本
-├── storage.py        # 關注縣市儲存
-├── stats.py          # 管理員匿名使用統計
-├── scheduler.py      # 每週定時通知排程
-├── cloud_sync.py     # GitHub Secret Gist 自動備份還原
-├── ai_chat.py        # 開源大模型（OpenAI 相容 API）對話模組
-├── monitor.py        # 背景健康巡檢與 Telegram／Email 異常告警
-├── test_stats.py     # 單元測試
-├── PYTHON_SYNTAX.md  # 專案使用的 Python 語法一覽
-├── requirements.txt  # Python 套件清單
-├── Dockerfile        # 雲端部署設定（含 Noto CJK 中文字型）
+├── bot.py            # Telegram 機器人主程式、Webhook/Polling 入口、自癒排程與管理員總控
+├── aqi_api.py        # 環境部 API 串接、記憶體與磁碟快照降級快取、HTML 卡片格式化
+├── chart.py          # Matplotlib 執行緒安全繪圖（縣市、雙城、污染物、總覽、趨勢圖）
+├── ai_chat.py        # AI 問答、模型熔斷冷卻、健康備援鎖定與主動探測修復
+├── monitor.py        # 告警節流派送（Telegram / Resend / SMTP）、日誌緩衝匯總與模型清單檢測
+├── cloud_sync.py     # GitHub Gist 雙向備份還原、失敗佇列重試與本機 JSON 損毀自癒
+├── scheduler.py      # 每週定時通知排程管理與封鎖用戶自動停用
+├── storage.py        # 使用者關注縣市與 AI 對話模式狀態持久化
+├── stats.py          # UTC+8 匿名查詢統計、7 日趨勢與 CSV 報表匯出
+├── analyze.py        # 離線／批次空品統計與圖表輸出工具（CLI）
+├── test_stats.py     # 完整自動化單元測試（統計、排程、AI 自癒、全系統自癒）
+├── Dockerfile        # Render Docker 容器建置檔（含 fonts-noto-cjk）
+├── requirements.txt  # Python 套件相依清單
 └── .env.example      # 環境變數範本
 ```
 
-## 前置準備：申請金鑰
+## 全系統自動檢測與自我修復機制
 
-1. **申請環境部開放資料 API Key（`MOENV_API_KEY`）**
-   - 前往 [環境部環境資料開放平臺](https://data.moenv.gov.tw/) 註冊並登入會員。
-   - 進入右上角「會員中心」申請免費 API Key，複製該組金鑰備用（本專案呼叫的是每小時更新的即時空品資料集 `aqx_p_432`）。
-2. **透過 BotFather 建立機器人（`TELEGRAM_TOKEN`）**
-   - 在 Telegram 搜尋官方的 [@BotFather](https://t.me/BotFather)，輸入 `/newbot` 依指示設定名稱與帳號。
-   - 建立完成後複製系統提供的 HTTP API Token（若忘記可隨時輸入 `/mybots` 查看）。
+系統每 30 分鐘執行一次背景巡檢，同時在即時請求與管理員手動觸發 `/heal` 時執行分層自癒：
 
-## 雲端 24 小時部署紀錄（Render + UptimeRobot）
+| 子系統 | 異常情境 | 自動修復策略 |
+| --- | --- | --- |
+| **環境部 API** (`aqi_api.py`) | 逾時、HTTP 5xx、冷啟動期間 API 斷線 | 最多重試 3 次（指數退避）；若仍失敗自動降級使用記憶體快取或 `<DATA_DIR>/aqi_cache_snapshot.json` 磁碟快照（3 小時內有效） |
+| **AI 大模型** (`ai_chat.py` / `monitor.py`) | 429 限流、5xx、逾時、連線中斷、模型下線 | 立即熔斷異常模型（一般錯誤冷卻 10 分鐘、下線／404 冷卻 30 分鐘），切換並鎖定健康備援；主動解析 `/models` 並以 1-token 探測修復，冷卻期滿自動切回主模型；401 金鑰無效立即快速失敗並通知管理員 |
+| **本機資料檔** (`cloud_sync.py`) | `favorites.json`、`usage_stats.json`、`schedules.json` 截斷損毀或格式錯誤 | 自動隔離損毀檔為 `*.corrupt.<timestamp>`，優先從 GitHub Gist 還原健康備份；若未啟用 Gist 則原子重建乾淨 JSON 結構並重置記憶體快取 |
+| **雲端同步** (`cloud_sync.py`) | GitHub Gist 短暫失敗或逾時 | 保留未送出批次不遺失，重新排入佇列並以指數退避自動重試（最多 3 次），巡檢時主動補送殘留佇列 |
+| **Telegram 連線與推播** (`bot.py` / `scheduler.py`) | Webhook 失效或異常、用戶封鎖機器人、Polling 衝突 | 巡檢驗證 `get_webhook_info()` 異常時自動重新註冊 Webhook；推播遇 `Forbidden` 自動停用該用戶失效排程；忽略過期按鈕 `BadRequest`；Polling 連續衝突達上限時自動結束行程交由容器平台重啟 |
+| **背景工作迴圈** (`bot.py`) | 排程迴圈或日誌匯總協程意外終止 | Watchdog 偵測協程結束時自動重新建立背景任務，無需整機重啟 |
 
-本專案全程以雲端部署方式示範與運作（未於本機電腦長期執行），透過 GitHub 連動 Render 自動建置 Docker 容器：
+## 指令一覽
 
-1. **建立 Render Web Service**
-   - 登入 [Render](https://render.com/) 後點選 **New → Web Service**（注意：Background Worker 為付費方案，只有 **Web Service** 提供 Free 方案）。
-   - 連結此 GitHub 倉庫，Runtime 選擇 **Docker**（會自動使用專案內的 `Dockerfile` 並安裝 `fonts-noto-cjk`，避免雲端畫圖中文變方塊），Instance Type 選 **Free（$0/month）**。
-   - **信用卡驗證說明**：Render 新帳號在啟用免費方案時會要求填寫信用卡號作為防濫用驗證，銀行端可能會出現一筆約 1 美元的「暫時預授權／圈存」，確認卡片有效後系統不會真的請款，數個工作天後會自動解除並退回額度；驗證完若擔心盜刷也可以直接關閉卡片的海外交易功能，不影響免費方案運作。
+### 一般使用者指令
 
-     <img src="assets/render_preauth.png" width="300" alt="Render 1 美元預授權驗證紀錄（已遮蔽敏感資訊）">
-2. **設定環境變數**
-   - 在 Render 的 **Environment Variables** 新增 `MOENV_API_KEY` 與 `TELEGRAM_TOKEN`。
-   - 若要啟用管理員指令，部署後先傳 `/myid` 給機器人查出自己的數字 ID，再新增 `ADMIN_USER_ID`（需要多位管理員可直接新增 `ADMIN_USER_ID_2`、`ADMIN_USER_ID_3`…）。
-   - 若要在免費版重啟後自動保留關注清單、統計與定時通知，可建立一個 GitHub Secret Gist 並新增 `GIST_ID` 與 `GIST_TOKEN`（僅需勾選 `gist` 權限），機器人開機時會自動還原資料。
-   - 若要啟用 AI 問答，到 [Groq Console](https://console.groq.com/) 申請免費 API Key 後新增 `LLM_API_KEY`（`LLM_BASE_URL`、`LLM_MODEL` 可不填，預設使用 Groq 的 `openai/gpt-oss-120b`）。
-3. **Webhook 模式與防休眠設定**
-   - 初期使用 Polling 模式在 Render 免費版上容易遇到部署切換衝突或連線停擺，因此程式會自動偵測 Render 提供的 `RENDER_EXTERNAL_URL` 切換成 **Webhook 模式**（搭配 `X-Telegram-Bot-Api-Secret-Token` 驗證）。
-   - Render 免費版連續 15 分鐘沒有 HTTP 請求會自動休眠；若休眠後有使用者傳訊，Webhook 會自動觸發喚醒，但首次冷啟動約需等待 **30～50 秒**，醒來後即恢復秒回。若希望隨時都能立即回應，可搭配免費免卡的 [UptimeRobot](https://uptimerobot.com/) 建立一個 `HTTP(s)` 監控，設定每 5 分鐘請求一次 Render 網址即可避免進入休眠、維持 24 小時在線。
+| 指令 | 說明 |
+| --- | --- |
+| `/start`、`/help` | 開啟互動主選單與使用說明 |
+| `/overview` | 全臺 22 縣市平均 AQI 總覽圖 |
+| `/rank` | 全臺空氣品質最佳與最差 Top 5 排行 |
+| `/compare` | 雙城空品對比（亦支援直接輸入「臺北 vs 高雄」） |
+| `/pollutant` | 依指定污染物（PM2.5 / PM10 / O3 / NO2 / SO2 / CO）查詢 |
+| `/fav` | 查看與管理關注縣市（最多 6 個） |
+| `/notify` | 設定每週定時推播空品提醒 |
+| `/ask 問題` | 向開源 AI 大模型單次提問 |
+| `/chat` | 開啟或退出 AI 連續對話模式 |
+| `/guide`、`/privacy` | 空品 6 級標準百科與隱私說明 |
+| `/myid` | 查詢自己的 Telegram 數字 `user_id` |
 
-## 隱私與資料安全
+### 管理員指令（需設定 `ADMIN_USER_ID`）
 
-本專案以「最小資料蒐集」為原則保護使用者隱私：
+| 指令 | 說明 |
+| --- | --- |
+| `/admin` | 開啟管理員總控面板（支援單鍵操作） |
+| `/heal` | 執行全系統 6 大模組主動檢測與自我修復 |
+| `/repair_llm` | 單獨執行 AI 大模型主動探測與備援切換 |
+| `/health` | 檢視運行模式、快取、AI 狀態、Gist 佇列與背景引擎狀態 |
+| `/stats`、`/trend`、`/export_stats` | 使用統計儀表板、近 7 日趨勢圖與 CSV 匯出 |
+| `/ping_api`、`/refresh_cache` | 實測環境部 API 延遲、強制清除並刷新快取 |
+| `/test_alert`、`/send_logs` | 測試 Telegram / Email 告警通道與立即寄送日誌匯總 |
+| `/broadcast 內容`、`/maintenance` | 全體公告推播（含預覽確認）與切換維護模式 |
+| `/reset_stats`、`/restart` | 清空統計資料或遠端重啟機器人（均含二次確認） |
 
-- **不記錄個資與對話內容**：不會儲存使用者的姓名、Telegram 帳號（username）、手機號碼或任何輸入的訊息文字。
-- **AI 問答例外說明**：使用 `/ask`、`/chat` 時，提問內容會傳送給第三方模型服務（預設 Groq）產生回覆；連續對話的上下文只暫存在記憶體，結束對話或重啟後即清除，不會寫入檔案。
-- **GPS 定位即用即丟**：傳送的經緯度僅在記憶體中即時以 Haversine 公式計算與測站的距離，計算完即釋放，不會寫入檔案或留存歷史軌跡。
-- **匿名使用統計**：僅紀錄匿名的數字 `user_id` 與縣市查詢次數作為系統統計與關注清單使用，無法對應到真實身分。
-- **金鑰與連線保護**：所有 API Key、Bot Token 與管理員設定皆透過環境變數管理，不留存於程式碼；雲端 Webhook 全程透過 HTTPS 傳輸，並驗證 `X-Telegram-Bot-Api-Secret-Token` 防止偽造請求。
+## 環境變數設定
 
-## 資料來源與第三方服務參考
+完整範本請參考 [`.env.example`](.env.example)：
 
-- **環境部環境資料開放平臺**：[即時空氣品質指標 `aqx_p_432`](https://data.moenv.gov.tw/)（即時空品測站資料來源與免費 API Key 申請）
-- **Telegram BotFather / Bot API**：[@BotFather](https://t.me/BotFather)（申請與管理機器人 Token）與 [Telegram Bot API](https://core.telegram.org/bots/api)（機器人介面與 Webhook 串接）
-- **Render**：[Render](https://render.com/)（雲端 Docker 容器部署與 HTTPS 託管）
-- **UptimeRobot**：[UptimeRobot](https://uptimerobot.com/)（定時健康檢查與防休眠監控）
-- **專案語法對照**：[PYTHON_SYNTAX.md](PYTHON_SYNTAX.md)（整理本專案使用的 Python 語法與用途，供閱讀原始碼與自行架設參考）
+| 變數名稱 | 必填 | 預設值 | 說明 |
+| --- | --- | --- | --- |
+| `MOENV_API_KEY` | 是 | 無 | [環境部開放資料平臺](https://data.moenv.gov.tw/) 免費申請的 API Key（資料集 `aqx_p_432`） |
+| `TELEGRAM_TOKEN` | 是 | 無 | 向 [@BotFather](https://t.me/BotFather) 申請的 Bot Token |
+| `ADMIN_USER_ID` | 否 | 無 | 管理員數字 ID（可逗號分隔或新增 `ADMIN_USER_ID_2` 等） |
+| `DATA_DIR` | 否 | 程式目錄 | 本機資料與磁碟快照存放目錄 |
+| `WEBHOOK_URL` | 否 | 自動偵測 | HTTPS 公開網址；於 Render 上會自動讀取 `RENDER_EXTERNAL_URL` 切換 Webhook 模式 |
+| `GIST_ID`、`GIST_TOKEN` | 否 | 無 | GitHub Secret Gist ID 與具備 `gist` 權限的 Token，用於重啟還原與損毀自癒 |
+| `LLM_API_KEY` | 否 | 無 | OpenAI 相容大模型金鑰（預設推薦 [Groq](https://console.groq.com/) 免費層） |
+| `LLM_BASE_URL` | 否 | `https://api.groq.com/openai/v1` | 大模型 API Base URL |
+| `LLM_MODEL` | 否 | `openai/gpt-oss-120b` | 主模型名稱 |
+| `LLM_FALLBACK_MODELS` | 否 | Groq 內建備援池 | 自訂備援模型清單（以半形逗號分隔） |
+| `ALERT_EMAIL_TO` | 否 | 無 | 系統告警與日誌匯總收件信箱（多筆以逗號分隔） |
+| `RESEND_API_KEY` / `SMTP_*` | 否 | 無 | 寄信通道，優先使用 Resend API，其次為 SMTP |
+| `LOG_DIGEST_HOURS` | 否 | `6` | 定期日誌匯總間隔小時數（設為 `0` 停用） |
+
+## 快速部署
+
+### 本機執行
+
+```bash
+cp .env.example .env
+# 編輯 .env 填入 MOENV_API_KEY 與 TELEGRAM_TOKEN
+pip install -r requirements.txt
+python3 bot.py
+```
+
+### Render 24 小時雲端部署（Docker + Webhook）
+
+1. 在 [Render](https://render.com/) 建立 **New → Web Service**（Free 方案僅提供 Web Service，不選 Background Worker），連結此 GitHub 倉庫並選擇 **Docker**。
+   - Render 新帳號啟用免費方案時會進行約 1 美元的信用卡暫時預授權驗證（不會實際請款，數個工作天後自動解除）：
+   - <img src="assets/render_preauth.png" width="300" alt="Render 1 美元預授權驗證紀錄（已遮蔽敏感資訊）">
+2. 於 **Environment Variables** 填入 `MOENV_API_KEY`、`TELEGRAM_TOKEN` 與所需選用變數（部署後傳 `/myid` 給機器人即可取得管理員 ID）。
+3. 啟動後程式會自動偵測 `RENDER_EXTERNAL_URL` 啟用 HTTPS Webhook 模式（附 `X-Telegram-Bot-Api-Secret-Token` 驗證）。
+4. 若要避免 Render Free 方案閒置 15 分鐘休眠造成 30～50 秒冷啟動，可至 [UptimeRobot](https://uptimerobot.com/) 建立每 5 分鐘請求一次 `https://<your-render-url>/health` 的 HTTP 監控。
+
+## 自動化測試
+
+```bash
+python3 -m unittest test_stats.py -v
+```
+
+測試涵蓋使用統計跨日與 CSV 匯出、每週排程、AI 模型熔斷／備援／主動探測與主模型恢復、環境部 API 磁碟快照降級、本機 JSON 損毀隔離與 Gist 還原、Gist 失敗重排補送，以及封鎖用戶排程自動停用。
+
+## 隱私、資料安全與授權
+
+- **最小資料蒐集**：不儲存姓名、Telegram 帳號、手機號碼或一般對話紀錄；GPS 經緯度僅於記憶體中即時計算距離後即釋放。
+- **AI 問答資料邊界**：僅在使用 `/ask`、`/chat` 時將提問送往設定的模型供應商；對話上下文僅暫存於記憶體，結束或重啟即清除。
+- **金鑰與傳輸保護**：所有金鑰由環境變數注入不進版控；Webhook 全程透過 HTTPS 與 Secret Token 驗證。
+- **資料來源**：環境部環境資料開放平臺 `aqx_p_432`。
+- **授權條款**：本專案採 [MIT License](LICENSE) 釋出。

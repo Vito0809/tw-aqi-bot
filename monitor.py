@@ -191,9 +191,9 @@ def report_issue(
     return _dispatch(title, detail, action)
 
 
-def check_llm_health(base_url: str, api_key: str) -> tuple[bool, str]:
+def list_llm_models(base_url: str, api_key: str) -> tuple[bool, str, set[str]]:
     if not api_key:
-        return True, "未啟用"
+        return True, "未啟用", set()
     root = base_url.rstrip("/")
     if root.endswith("/chat/completions"):
         root = root[: -len("/chat/completions")]
@@ -205,12 +205,26 @@ def check_llm_health(base_url: str, api_key: str) -> tuple[bool, str]:
             timeout=(4, 8),
         )
         if resp.status_code == 200:
-            return True, "OK"
+            model_ids: set[str] = set()
+            try:
+                payload = resp.json()
+                for item in payload.get("data", []):
+                    mid = item.get("id")
+                    if isinstance(mid, str) and mid.strip():
+                        model_ids.add(mid.strip())
+            except Exception:
+                pass
+            return True, "OK", model_ids
         if resp.status_code == 401:
-            return False, "HTTP 401（LLM_API_KEY 無效或已失效）"
-        return False, f"HTTP {resp.status_code}"
+            return False, "HTTP 401（LLM_API_KEY 無效或已失效）", set()
+        return False, f"HTTP {resp.status_code}", set()
     except Exception as exc:
-        return False, str(exc)
+        return False, str(exc), set()
+
+
+def check_llm_health(base_url: str, api_key: str) -> tuple[bool, str]:
+    ok, detail, _ = list_llm_models(base_url, api_key)
+    return ok, detail
 
 
 class _RingLogHandler(logging.Handler):

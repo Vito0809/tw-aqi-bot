@@ -1,6 +1,7 @@
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+import gc
 import html
 import logging
 import os
@@ -13,6 +14,22 @@ import requests
 from stats import get_admin_ids
 
 logger = logging.getLogger(__name__)
+
+_ORIG_REQ_GET = getattr(requests, "get", None)
+_ORIG_REQ_POST = getattr(requests, "post", None)
+_HTTP_SESSION = requests.Session() if hasattr(requests, "Session") else None
+
+
+def _http_get(*args, **kwargs):
+    if _HTTP_SESSION is not None and getattr(requests, "get", None) is _ORIG_REQ_GET:
+        return _HTTP_SESSION.get(*args, **kwargs)
+    return requests.get(*args, **kwargs)
+
+
+def _http_post(*args, **kwargs):
+    if _HTTP_SESSION is not None and getattr(requests, "post", None) is _ORIG_REQ_POST:
+        return _HTTP_SESSION.post(*args, **kwargs)
+    return requests.post(*args, **kwargs)
 
 TW_TZ = timezone(timedelta(hours=8))
 ALERT_COOLDOWN_SEC = 600.0
@@ -56,7 +73,7 @@ def send_email_alert(subject: str, body: str) -> tuple[bool, str]:
     if resend_key:
         sender = os.getenv("ALERT_EMAIL_FROM", "").strip() or "tw-aqi-bot <onboarding@resend.dev>"
         try:
-            resp = requests.post(
+            resp = _http_post(
                 "https://api.resend.com/emails",
                 headers={
                     "Authorization": f"Bearer {resend_key}",
@@ -120,7 +137,7 @@ def _send_telegram_admin_alert(html_text: str) -> tuple[bool, str]:
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     for uid in admins:
         try:
-            resp = requests.post(
+            resp = _http_post(
                 url,
                 json={
                     "chat_id": int(uid),
@@ -199,7 +216,7 @@ def list_llm_models(base_url: str, api_key: str) -> tuple[bool, str, set[str]]:
         root = root[: -len("/chat/completions")]
     url = f"{root}/models"
     try:
-        resp = requests.get(
+        resp = _http_get(
             url,
             headers={"Authorization": f"Bearer {api_key}"},
             timeout=(4, 8),
@@ -308,3 +325,55 @@ def send_log_digest(status_summary: str = "") -> tuple[bool, str, dict[str, int]
             _log_buffer.clear()
             _digest_window_start = now_str
     return ok, detail, counts
+
+
+def get_memory_rss_mb() -> float | None:
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return round(int(parts[1]) / 1024.0, 1)
+    except OSError:
+        pass
+    return None
+
+
+def heal_memory_usage(warn_mb: float = 380.0, critical_mb: float = 450.0) -> dict[str, object]:
+    rss = get_memory_rss_mb()
+    if rss is None:
+        return {
+            "ok": True,
+            "repaired": False,
+            "rss_mb": None,
+            "detail": "非 Linux 容器環境（略過 RSS 檢測）",
+            "action": "",
+        }
+    if rss < warn_mb:
+        return {
+            "ok": True,
+            "repaired": False,
+            "rss_mb": rss,
+            "detail": f"容器記憶體正常（{rss:.1f} MB / 512 MB）",
+            "action": "",
+        }
+    gc.collect()
+    after = get_memory_rss_mb()
+    after_val = after if after is not None else rss
+    freed = max(0.0, round(rss - after_val, 1))
+    if after_val >= critical_mb:
+        return {
+            "ok": False,
+            "repaired": freed > 0,
+            "rss_mb": after_val,
+            "detail": f"容器記憶體偏高（{after_val:.1f} MB，接近 Render 512 MB 上限）",
+            "action": f"已執行 GC 釋放 {freed:.1f} MB，建議觀察或重啟釋放記憶體",
+        }
+    return {
+        "ok": True,
+        "repaired": True,
+        "rss_mb": after_val,
+        "detail": f"偵測到記憶體達警戒值（{rss:.1f} MB）",
+        "action": f"已自動執行 GC 回收 {freed:.1f} MB，目前降至 {after_val:.1f} MB",
+    }

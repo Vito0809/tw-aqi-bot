@@ -18,6 +18,7 @@ build/
 favorites.json
 usage_stats.json
 schedules.json
+alerts.json
 aqi_cache_snapshot.json
 *.corrupt.*
 *.tmp

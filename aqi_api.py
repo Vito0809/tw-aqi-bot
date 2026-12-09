@@ -1,6 +1,9 @@
 import html
+import json
+import logging
 import math
 import os
+from pathlib import Path
 import threading
 import time
 
@@ -19,10 +22,57 @@ REGIONS = {
     "east_island": ("東部與離島", ["花蓮縣", "臺東縣", "澎湖縣", "金門縣", "連江縣"]),
 }
 
+logger = logging.getLogger(__name__)
+
 _CACHE = {"ts": 0.0, "data": [], "stale": False}
 _CACHE_LOCK = threading.Lock()
 CACHE_TTL = 60
 STALE_MAX_AGE = 3 * 3600
+
+
+def _get_api_key() -> str:
+    return (os.getenv("MOENV_API_KEY") or API_KEY or "").strip()
+
+
+def _snapshot_path() -> Path:
+    custom = os.getenv("DATA_DIR", "").strip()
+    base = Path(custom) if custom else Path(__file__).parent
+    return base / "aqi_cache_snapshot.json"
+
+
+def _save_disk_snapshot(ts: float, data: list[dict]) -> None:
+    try:
+        path = _snapshot_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({"ts": ts, "data": data}, ensure_ascii=False)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _load_disk_snapshot(max_age: float = STALE_MAX_AGE) -> tuple[float, list[dict]] | None:
+    path = _snapshot_path()
+    if not path.exists():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        ts = float(raw.get("ts") or 0.0)
+        data = raw.get("data")
+        if not isinstance(data, list) or not data:
+            return None
+        if ts <= 0 or (time.time() - ts) >= max_age:
+            return None
+        return ts, data
+    except (OSError, ValueError, TypeError):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
 
 
 def _to_num(v):
@@ -90,7 +140,8 @@ def fetch_all(force: bool = False) -> list[dict]:
     if not force and _CACHE["data"] and (now - _CACHE["ts"] < CACHE_TTL):
         _CACHE["stale"] = False
         return _CACHE["data"]
-    if not API_KEY:
+    api_key = _get_api_key()
+    if not api_key:
         raise RuntimeError("找不到 MOENV_API_KEY，請檢查 .env 檔")
 
     with _CACHE_LOCK:
@@ -100,11 +151,12 @@ def fetch_all(force: bool = False) -> list[dict]:
             return _CACHE["data"]
 
         last_err = None
-        for attempt in range(2):
+        backoff_delays = (0.6, 1.5)
+        for attempt in range(3):
             try:
                 resp = requests.get(
                     API_URL,
-                    params={"api_key": API_KEY, "format": "JSON", "limit": 1000},
+                    params={"api_key": api_key, "format": "JSON", "limit": 1000},
                     timeout=(4, 8),
                 )
                 resp.raise_for_status()
@@ -112,19 +164,65 @@ def fetch_all(force: bool = False) -> list[dict]:
                 records = raw["records"] if isinstance(raw, dict) else raw
                 parsed = [_parse_record(r) for r in records]
                 if parsed:
-                    _CACHE["ts"] = time.time()
+                    ts = time.time()
+                    _CACHE["ts"] = ts
                     _CACHE["data"] = parsed
                     _CACHE["stale"] = False
+                    _save_disk_snapshot(ts, parsed)
                     return parsed
             except (requests.RequestException, ValueError) as exc:
                 last_err = exc
-                if attempt == 0:
-                    time.sleep(0.8)
+                if attempt < len(backoff_delays):
+                    time.sleep(backoff_delays[attempt])
 
-        if _CACHE["data"] and (now - _CACHE["ts"] < STALE_MAX_AGE):
+        if _CACHE["data"] and (time.time() - _CACHE["ts"] < STALE_MAX_AGE):
             _CACHE["stale"] = True
             return _CACHE["data"]
+
+        snap = _load_disk_snapshot(STALE_MAX_AGE)
+        if snap is not None:
+            snap_ts, snap_data = snap
+            _CACHE["ts"] = snap_ts
+            _CACHE["data"] = snap_data
+            _CACHE["stale"] = True
+            logger.warning("環境部 API 暫時無法連線，已自動改用本機磁碟快照降級服務（%d 站）", len(snap_data))
+            return snap_data
+
         raise last_err or requests.Timeout("環境部 API 回應逾時")
+
+
+def heal_moenv_api(force: bool = False) -> dict[str, object]:
+    cache = get_cache_info()
+    need_refresh = force or not cache["has_data"] or cache["stale"] or cache["age_sec"] is None or cache["age_sec"] > 1800
+    if not need_refresh:
+        return {
+            "ok": True,
+            "repaired": False,
+            "detail": f"快取正常（{cache['station_count']} 站，{int(cache['age_sec'])} 秒前更新）",
+            "action": "",
+        }
+    try:
+        sites = fetch_all(force=True)
+        if is_using_stale_cache():
+            return {
+                "ok": True,
+                "repaired": True,
+                "detail": "環境部 API 暫時無法連線",
+                "action": f"已自動啟用快取／磁碟快照降級服務（{len(sites)} 站）",
+            }
+        return {
+            "ok": True,
+            "repaired": bool(cache["stale"] or not cache["has_data"]),
+            "detail": f"環境部 API 即時拉取正常（{len(sites)} 站）",
+            "action": "已重新拉取並刷新環境部即時快取" if (cache["stale"] or not cache["has_data"]) else "",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "repaired": False,
+            "detail": f"環境部 API 刷新失敗：{exc}",
+            "action": "已重試 3 次且無可用快照，請檢查 MOENV_API_KEY 或環境部服務狀態",
+        }
 
 
 def normalize_county(name: str) -> str:

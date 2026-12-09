@@ -14,7 +14,9 @@
 
 ```text
 tw-aqi-bot/
-├── bot.py            # Telegram 機器人主程式、Webhook/Polling 入口、自癒排程與管理員總控
+├── bot.py            # Telegram 機器人主程式、Webhook 入口、使用者查詢與背景巡檢迴圈
+├── keyboards.py      # 所有 Telegram Inline 與 Reply 互動鍵盤選單
+├── admin.py          # 管理員總控面板、診斷指令、廣播推播與全系統 7 大模組自癒
 ├── aqi_api.py        # 環境部 API 串接、記憶體與磁碟快照降級快取、HTML 卡片格式化
 ├── chart.py          # Matplotlib 執行緒安全繪圖（縣市、雙城、污染物、總覽、趨勢圖）
 ├── ai_chat.py        # AI 問答、模型熔斷冷卻、健康備援鎖定與主動探測修復
@@ -39,9 +41,9 @@ tw-aqi-bot/
 | **AI 大模型** (`ai_chat.py` / `monitor.py`) | 429 限流、5xx、逾時、連線中斷、模型下線 | 立即熔斷異常模型（一般錯誤冷卻 10 分鐘、下線／404 冷卻 30 分鐘），切換並鎖定健康備援；主動解析 `/models` 並以 1-token 探測修復，冷卻期滿自動切回主模型；401 金鑰無效立即快速失敗並通知管理員 |
 | **容器資料檔** (`cloud_sync.py`) | `favorites.json`、`usage_stats.json`、`schedules.json`、`alerts.json` 截斷損毀或格式錯誤 | 自動隔離損毀檔為 `*.corrupt.<timestamp>`，優先從 GitHub Gist 還原健康備份；若未啟用 Gist 則原子重建乾淨 JSON 結構並重置記憶體快取 |
 | **雲端同步** (`cloud_sync.py`) | GitHub Gist 短暫失敗或逾時 | 保留未送出批次不遺失，重新排入佇列並以指數退避自動重試（最多 3 次），巡檢時主動補送殘留佇列 |
-| **Telegram 連線與推播** (`bot.py` / `scheduler.py`) | Webhook 失效或異常、用戶封鎖機器人、Polling 衝突 | 巡檢驗證 `get_webhook_info()` 異常時自動重新註冊 Webhook；推播遇 `Forbidden` 自動停用該用戶失效排程；忽略過期按鈕 `BadRequest`；Polling 連續衝突達上限時自動結束行程交由容器平台重啟 |
+| **Telegram 連線與推播** (`bot.py` / `admin.py` / `scheduler.py`) | Webhook 失效或異常、用戶封鎖機器人、Polling 衝突 | 巡檢驗證 `get_webhook_info()` 異常時自動重新註冊 Webhook；推播遇 `Forbidden` 自動停用該用戶失效排程；忽略過期按鈕 `BadRequest`；Polling 連續衝突達上限時自動結束行程交由容器平台重啟 |
 | **背景工作迴圈** (`bot.py`) | 排程迴圈或日誌匯總協程意外終止 | Watchdog 偵測協程結束時自動重新建立背景任務，無需整機重啟 |
-| **容器記憶體** (`monitor.py` / `bot.py`) | 容器 RSS 接近 Render 512 MB 上限或暫存狀態堆積 | 自動清理逾期暫存狀態並觸發 `gc.collect()` 回收記憶體；若仍逼近臨界值立即通知管理員 |
+| **容器記憶體** (`monitor.py` / `admin.py`) | 容器 RSS 接近 Render 512 MB 上限或暫存狀態堆積 | 自動清理逾期暫存狀態並觸發 `gc.collect()` 回收記憶體；若仍逼近臨界值立即通知管理員 |
 
 ## 指令一覽
 

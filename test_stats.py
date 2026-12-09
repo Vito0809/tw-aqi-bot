@@ -715,5 +715,121 @@ class HardeningAndMemoryTests(unittest.TestCase):
         self.assertIn("except RetryAfter", source)
         self.assertIn("heal_memory_usage", source)
 
+
+class ThresholdAlertTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            import scheduler as sched_mod
+        except ImportError as exc:
+            self.skipTest(f"missing test dependency: {exc}")
+        self.scheduler = sched_mod
+        self.tmp = tempfile.TemporaryDirectory()
+        self.prev_data_dir = os.environ.get("DATA_DIR")
+        os.environ["DATA_DIR"] = self.tmp.name
+        self.scheduler.reset_cache()
+
+    def tearDown(self):
+        self.scheduler.reset_cache()
+        if self.prev_data_dir is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = self.prev_data_dir
+        self.tmp.cleanup()
+
+    def test_parse_threshold_int_variants_and_bounds(self):
+        self.assertEqual(self.scheduler.parse_threshold_int("101"), 101)
+        self.assertEqual(self.scheduler.parse_threshold_int("AQI 120"), 120)
+        self.assertEqual(self.scheduler.parse_threshold_int(">= 85"), 85)
+        self.assertEqual(self.scheduler.parse_threshold_int("超過150"), 150)
+        self.assertIsNone(self.scheduler.parse_threshold_int("0"))
+        self.assertIsNone(self.scheduler.parse_threshold_int("501"))
+        self.assertIsNone(self.scheduler.parse_threshold_int("abc"))
+
+    def test_add_update_toggle_delete_county_and_station_alerts(self):
+        ok1, _, a1 = self.scheduler.add_alert(1001, "county", "臺中市", 101)
+        ok2, _, a2 = self.scheduler.add_alert(1001, "station", "西屯", 120)
+        self.assertTrue(ok1 and ok2)
+        self.assertEqual(self.scheduler.get_total_alert_count(), 2)
+
+        # Updating same target overrides threshold instead of duplicating
+        ok_upd, _, a1_upd = self.scheduler.add_alert(1001, "county", "臺中市", 135)
+        self.assertTrue(ok_upd)
+        self.assertEqual(a1_upd["id"], a1["id"])
+        self.assertEqual(a1_upd["threshold"], 135)
+        self.assertEqual(len(self.scheduler.get_user_alerts(1001)), 2)
+
+        toggled = self.scheduler.toggle_alert(1001, a2["id"])
+        self.assertFalse(toggled["enabled"])
+        self.assertEqual(self.scheduler.get_total_alert_count(), 1)
+
+        self.assertTrue(self.scheduler.delete_alert(1001, a1["id"]))
+        self.assertEqual(len(self.scheduler.get_user_alerts(1001)), 1)
+
+    def test_county_peak_trigger_hysteresis_rearm_and_repeat_cooldown(self):
+        self.scheduler.add_alert(2002, "county", "臺中市", 100)
+        sites_high = [
+            {"county": "臺中市", "sitename": "豐原", "aqi": 72, "pm25": 20.0},
+            {"county": "臺中市", "sitename": "西屯", "aqi": 115, "pm25": 42.0},
+        ]
+        t0 = 1_700_000_000.0
+        fired1 = self.scheduler.evaluate_threshold_alerts(sites_high, now_ts=t0)
+        self.assertEqual(len(fired1), 1)
+        self.assertEqual(fired1[0][0], 2002)
+        self.assertEqual(fired1[0][2], 115)
+
+        # Still high 30 min later -> suppressed by in_alert cooldown
+        fired2 = self.scheduler.evaluate_threshold_alerts(sites_high, now_ts=t0 + 1800)
+        self.assertEqual(fired2, [])
+
+        # Slight dip to 95 (within 10-point hysteresis band) -> stays armed in_alert
+        sites_dip = [{"county": "臺中市", "sitename": "西屯", "aqi": 95, "pm25": 30.0}]
+        self.assertEqual(self.scheduler.evaluate_threshold_alerts(sites_dip, now_ts=t0 + 3600), [])
+        self.assertEqual(self.scheduler.evaluate_threshold_alerts(sites_high, now_ts=t0 + 5400), [])
+
+        # Drops to 88 (<= 100 - 10) -> re-arms, so next spike triggers immediately
+        sites_cool = [{"county": "臺中市", "sitename": "西屯", "aqi": 88, "pm25": 24.0}]
+        self.assertEqual(self.scheduler.evaluate_threshold_alerts(sites_cool, now_ts=t0 + 7200), [])
+        fired3 = self.scheduler.evaluate_threshold_alerts(sites_high, now_ts=t0 + 9000)
+        self.assertEqual(len(fired3), 1)
+
+        # Continuously high beyond 6-hour repeat cooldown -> allows one reminder
+        fired4 = self.scheduler.evaluate_threshold_alerts(
+            sites_high,
+            now_ts=t0 + 9000 + self.scheduler.ALERT_REPEAT_COOLDOWN_SEC + 10,
+        )
+        self.assertEqual(len(fired4), 1)
+
+    def test_station_alert_matches_exact_station_only(self):
+        self.scheduler.add_alert(3003, "station", "板橋", 90)
+        sites = [
+            {"county": "新北市", "sitename": "新莊", "aqi": 140, "pm25": 48.0},
+            {"county": "新北市", "sitename": "板橋", "aqi": 82, "pm25": 22.0},
+        ]
+        self.assertEqual(self.scheduler.evaluate_threshold_alerts(sites, now_ts=1_700_000_000.0), [])
+        sites[1]["aqi"] = 96
+        fired = self.scheduler.evaluate_threshold_alerts(sites, now_ts=1_700_001_800.0)
+        self.assertEqual(len(fired), 1)
+        self.assertEqual(fired[0][1]["target"], "板橋")
+        self.assertEqual(fired[0][2], 96)
+
+    def test_disable_user_alerts_for_blocked_user(self):
+        self.scheduler.add_alert(4004, "county", "高雄市", 101)
+        self.scheduler.add_alert(4004, "station", "左營", 120)
+        disabled = self.scheduler.disable_user_alerts(4004)
+        self.assertEqual(disabled, 2)
+        self.assertEqual(self.scheduler.get_total_alert_count(), 0)
+
+    def test_alerts_cloud_sync_and_bot_wiring(self):
+        import cloud_sync
+        self.assertIn("alerts.json", cloud_sync.MANAGED_FILES)
+        bot_file = Path(__file__).with_name("bot.py")
+        source = bot_file.read_text(encoding="utf-8")
+        compile(source, str(bot_file), "exec")
+        self.assertIn('CommandHandler("alert", alert_cmd)', source)
+        self.assertIn("evaluate_threshold_alerts", source)
+        self.assertIn("_check_and_dispatch_threshold_alerts", source)
+        self.assertNotIn("⭐", source)
+
+
 if __name__ == "__main__":
     unittest.main()

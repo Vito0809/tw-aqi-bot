@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime
 import hashlib
+import hmac
 import html
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
@@ -85,6 +86,8 @@ from cloud_sync import (
 from monitor import (
     get_digest_interval_hours,
     get_email_backend,
+    get_memory_rss_mb,
+    heal_memory_usage,
     install_log_buffer,
     is_email_alert_enabled,
     report_issue,
@@ -130,9 +133,12 @@ BOT_START_MONOTONIC = time.monotonic()
 BOT_START_TW = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
 _maintenance_enabled = False
 _maintenance_msg = "系統例行維護中，請稍後再試。"
+_TEMP_STATE_TTL_SEC = 1800.0
+_TEMP_STATE_MAX_ITEMS = 500
 _pending_broadcasts: dict[int, str] = {}
 _pending_pollutant_gps: dict[int, str] = {}
 _notify_drafts: dict[int, dict] = {}
+_temp_state_ts: dict[tuple[str, int], float] = {}
 _ai_chat_users: set[int] = get_ai_chat_users()
 _bg_tasks: set[asyncio.Task] = set()
 _scheduler_task: asyncio.Task | None = None
@@ -143,6 +149,35 @@ _bot_ready = False
 _conflict_streak = 0
 _network_error_streak = 0
 _last_heal_summary: dict[str, object] = {"checked_at": "", "ok": True, "repaired": 0, "failed": 0}
+
+
+def _touch_temp_state(bucket: str, uid: int) -> None:
+    _temp_state_ts[(bucket, uid)] = time.monotonic()
+    if len(_temp_state_ts) > _TEMP_STATE_MAX_ITEMS:
+        _prune_temp_states()
+
+
+def _prune_temp_states(now: float | None = None) -> int:
+    cur = time.monotonic() if now is None else now
+    removed = 0
+    stores = {
+        "bc": _pending_broadcasts,
+        "gps": _pending_pollutant_gps,
+        "ntf": _notify_drafts,
+    }
+    for key, ts in list(_temp_state_ts.items()):
+        bucket, uid = key
+        if cur - ts > _TEMP_STATE_TTL_SEC:
+            _temp_state_ts.pop(key, None)
+            if stores[bucket].pop(uid, None) is not None:
+                removed += 1
+    for bucket, store in stores.items():
+        while len(store) > _TEMP_STATE_MAX_ITEMS:
+            oldest_uid = next(iter(store))
+            store.pop(oldest_uid, None)
+            _temp_state_ts.pop((bucket, oldest_uid), None)
+            removed += 1
+    return removed
 
 
 def _spawn_bg(coro) -> asyncio.Task:
@@ -739,8 +774,8 @@ async def send_favorites(target_msg, user_id: int):
     favs = get_favorites(user_id)
     if not favs:
         await target_msg.reply_text(
-            "⭐ <b>尚未加入任何關注縣市</b>\n"
-            "先查詢一個縣市，再點選卡片下方的「⭐ 加入關注」，之後就能一鍵總覽！",
+            "<b>尚未加入任何關注縣市</b>\n"
+            "先查詢一個縣市，再點選卡片下方的「加入關注」，之後就能一鍵總覽。",
             parse_mode=ParseMode.HTML,
             reply_markup=main_menu_inline(),
         )
@@ -916,7 +951,8 @@ async def send_health(target_msg):
         f"• 運行模式：{mode_txt}\n"
         f"• 啟動時間（UTC+8）：<code>{BOT_START_TW}</code>\n"
         f"• 持續運行：<b>{uptime}</b>\n"
-        f"• Python 版本：<code>{platform.python_version()}</code>"
+        f"• Python 版本：<code>{platform.python_version()}</code>\n"
+        f"• 容器記憶體：{f'{rss_mb:.1f} MB / 512 MB' if (rss_mb := get_memory_rss_mb()) is not None else 'N/A'}"
         "</blockquote>\n"
         "<b>環境部 API 快取狀態</b>\n"
         "<blockquote>"
@@ -1386,6 +1422,7 @@ def _build_digest_status() -> str:
         f"運行模式：{mode}｜持續運行：{uptime}\n"
         f"環境部快取：{cache['station_count']} 站（{'降級快取' if cache['stale'] else '正常'}）\n"
         f"AI 模型：{llm}｜啟用排程：{get_total_schedule_count()} 組"
+        + (f"｜記憶體：{rss:.1f} MB" if (rss := get_memory_rss_mb()) is not None else "")
     )
 
 
@@ -1543,6 +1580,11 @@ async def _run_system_self_heal(app: Application | None = None, force: bool = Fa
     webhook_res = await _heal_webhook_if_needed(target_app, force=force)
     checks.append(("Telegram 連線", webhook_res))
 
+    # 7. Container RSS memory guard and stale temporary state pruning
+    _prune_temp_states()
+    mem_res = await asyncio.to_thread(heal_memory_usage)
+    checks.append(("容器記憶體", mem_res))
+
     repaired_cnt = sum(1 for _, r in checks if r.get("repaired"))
     failed_cnt = sum(1 for _, r in checks if not r.get("ok"))
     checked_at = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
@@ -1647,6 +1689,7 @@ async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg_body = parts[1].strip()
     user_ids = await asyncio.to_thread(get_all_user_ids)
     _pending_broadcasts[update.effective_user.id] = msg_body
+    _touch_temp_state("bc", update.effective_user.id)
     await update.message.reply_text(
         f"<b>公告推播預覽</b>\n"
         f"目標人數：<b>{len(user_ids):,}</b> 人\n"
@@ -1783,6 +1826,17 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 try:
                     await context.bot.send_message(chat_id=uid, text=payload, parse_mode=ParseMode.HTML)
                     sent += 1
+                except RetryAfter as exc:
+                    wait_s = min(float(getattr(exc, "retry_after", 1.0)) + 0.5, 30.0)
+                    await asyncio.sleep(wait_s)
+                    try:
+                        await context.bot.send_message(chat_id=uid, text=payload, parse_mode=ParseMode.HTML)
+                        sent += 1
+                    except Exception:
+                        failed += 1
+                except Forbidden:
+                    failed += 1
+                    await asyncio.to_thread(disable_user_schedules, uid)
                 except Exception:
                     failed += 1
                 await asyncio.sleep(0.05)
@@ -1798,8 +1852,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data.startswith("fav:"):
         county = data.split(":", 1)[1]
-        added, _ = toggle_favorite(user_id, county)
-        await q.answer(f"⭐ 已加入關注：{county}" if added else f"已取消關注：{county}", show_alert=False)
+        added, _ = await asyncio.to_thread(toggle_favorite, user_id, county)
+        await q.answer(f"已加入關注：{county}" if added else f"已取消關注：{county}", show_alert=False)
         try:
             await q.edit_message_reply_markup(reply_markup=county_action_buttons(county, user_id))
         except Exception:
@@ -1847,6 +1901,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
         elif act == "new":
             _notify_drafts[user_id] = {"county": None, "days": {0, 1, 2, 3, 4}, "awaiting_time": False}
+            _touch_temp_state("ntf", user_id)
             await _edit_or_reply(
                 q.message,
                 "<b>新增定時通知（步驟 1/3）</b>\n請選擇要追蹤的區域或縣市：",
@@ -1952,6 +2007,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pol_key = data.split(":", 1)[1]
         if pol_key in POLLUTANTS:
             _pending_pollutant_gps[user_id] = pol_key
+            _touch_temp_state("gps", user_id)
             meta = POLLUTANTS[pol_key]
             await q.message.reply_text(
                 f"<b>已鎖定污染物：{meta['name']}</b>\n請點選下方「傳送定位找最近測站」按鈕（或透過附件傳送位置），系統將自動找出最近的 3 座測站並顯示該污染物數據。",
@@ -2448,7 +2504,8 @@ async def _run_webhook(app: Application, base_url: str, port: int) -> None:
 
     class _TelegramWebhookHandler(tornado.web.RequestHandler):
         async def post(self):
-            if self.request.headers.get("X-Telegram-Bot-Api-Secret-Token") != secret:
+            provided_secret = self.request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+            if not hmac.compare_digest(provided_secret, secret):
                 self.set_status(403)
                 self.finish("Forbidden")
                 return

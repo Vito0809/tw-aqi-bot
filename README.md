@@ -20,7 +20,7 @@ tw-aqi-bot/
 ├── ai_chat.py        # AI 問答、模型熔斷冷卻、健康備援鎖定與主動探測修復
 ├── monitor.py        # 告警節流派送（Telegram / Resend / SMTP）、日誌緩衝匯總與模型清單檢測
 ├── cloud_sync.py     # GitHub Gist 雙向備份還原、失敗佇列重試與容器 JSON 損毀自癒
-├── scheduler.py      # 每週定時通知排程管理與封鎖用戶自動停用
+├── scheduler.py      # 每週定時通知、自訂 AQI 閾值主動預警與封鎖用戶自動停用
 ├── storage.py        # 使用者關注縣市與 AI 對話模式狀態持久化
 ├── stats.py          # UTC+8 匿名查詢統計、7 日趨勢與 CSV 報表匯出
 ├── test_stats.py     # 完整自動化單元測試（統計、排程、AI 自癒、全系統自癒）
@@ -37,7 +37,7 @@ tw-aqi-bot/
 | --- | --- | --- |
 | **環境部 API** (`aqi_api.py`) | 逾時、HTTP 5xx、冷啟動期間 API 斷線 | 最多重試 3 次（指數退避）；若仍失敗自動降級使用記憶體快取或 `<DATA_DIR>/aqi_cache_snapshot.json` 磁碟快照（3 小時內有效） |
 | **AI 大模型** (`ai_chat.py` / `monitor.py`) | 429 限流、5xx、逾時、連線中斷、模型下線 | 立即熔斷異常模型（一般錯誤冷卻 10 分鐘、下線／404 冷卻 30 分鐘），切換並鎖定健康備援；主動解析 `/models` 並以 1-token 探測修復，冷卻期滿自動切回主模型；401 金鑰無效立即快速失敗並通知管理員 |
-| **容器資料檔** (`cloud_sync.py`) | `favorites.json`、`usage_stats.json`、`schedules.json` 截斷損毀或格式錯誤 | 自動隔離損毀檔為 `*.corrupt.<timestamp>`，優先從 GitHub Gist 還原健康備份；若未啟用 Gist 則原子重建乾淨 JSON 結構並重置記憶體快取 |
+| **容器資料檔** (`cloud_sync.py`) | `favorites.json`、`usage_stats.json`、`schedules.json`、`alerts.json` 截斷損毀或格式錯誤 | 自動隔離損毀檔為 `*.corrupt.<timestamp>`，優先從 GitHub Gist 還原健康備份；若未啟用 Gist 則原子重建乾淨 JSON 結構並重置記憶體快取 |
 | **雲端同步** (`cloud_sync.py`) | GitHub Gist 短暫失敗或逾時 | 保留未送出批次不遺失，重新排入佇列並以指數退避自動重試（最多 3 次），巡檢時主動補送殘留佇列 |
 | **Telegram 連線與推播** (`bot.py` / `scheduler.py`) | Webhook 失效或異常、用戶封鎖機器人、Polling 衝突 | 巡檢驗證 `get_webhook_info()` 異常時自動重新註冊 Webhook；推播遇 `Forbidden` 自動停用該用戶失效排程；忽略過期按鈕 `BadRequest`；Polling 連續衝突達上限時自動結束行程交由容器平台重啟 |
 | **背景工作迴圈** (`bot.py`) | 排程迴圈或日誌匯總協程意外終止 | Watchdog 偵測協程結束時自動重新建立背景任務，無需整機重啟 |
@@ -56,6 +56,7 @@ tw-aqi-bot/
 | `/pollutant` | 依指定污染物（PM2.5 / PM10 / O3 / NO2 / SO2 / CO）查詢 |
 | `/fav` | 查看與管理關注縣市（最多 6 個） |
 | `/notify` | 設定每週定時推播空品提醒 |
+| `/alert` | 設定縣市或單一測站 AQI 超標主動預警（可自訂 1~500 門檻，支援 `/alert 臺中 101` 快速指令） |
 | `/ask 問題` | 向開源 AI 大模型單次提問 |
 | `/chat` | 開啟或退出 AI 連續對話模式 |
 | `/guide`、`/privacy` | 空品 6 級標準百科與隱私說明 |
@@ -112,7 +113,7 @@ tw-aqi-bot/
 python3 -m unittest test_stats.py -v
 ```
 
-測試涵蓋使用統計跨日與 CSV 匯出、每週排程、AI 模型熔斷／備援／主動探測與主模型恢復、環境部 API 磁碟快照降級、容器 JSON 損毀隔離與 Gist 還原、Gist 失敗重排補送，以及封鎖用戶排程自動停用。
+測試涵蓋使用統計跨日與 CSV 匯出、每週排程、自訂縣市／測站 AQI 閾值預警與防洗版遲滯冷卻、AI 模型熔斷／備援／主動探測與主模型恢復、環境部 API 磁碟快照降級、容器 JSON 損毀隔離與 Gist 還原、Gist 失敗重排補送、容器記憶體 GC 自癒，以及封鎖用戶排程與預警自動停用。
 
 ## 隱私、資料安全與授權
 

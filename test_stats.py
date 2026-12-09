@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
@@ -638,6 +639,81 @@ class FullStackSelfHealTests(unittest.TestCase):
         compile(source, str(bot_file), "exec")
         self.assertIn("async def _run_system_self_heal(", source)
         self.assertIn('CommandHandler("heal", heal_cmd)', source)
+
+
+class HardeningAndMemoryTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            import ai_chat
+            import aqi_api
+            import cloud_sync
+            import monitor
+        except ImportError as exc:
+            self.skipTest(f"missing test dependency: {exc}")
+        self.monitor = monitor
+        self.aqi_api = aqi_api
+        self.ai_chat = ai_chat
+        self.cloud_sync = cloud_sync
+
+    def test_get_memory_rss_mb_parses_proc_status(self):
+        fake_proc = "Name:\tpython3\nVmSize:\t204800 kB\nVmRSS:\t131072 kB\n"
+        with patch("builtins.open", return_value=io.StringIO(fake_proc)):
+            rss = self.monitor.get_memory_rss_mb()
+        self.assertEqual(rss, 128.0)
+
+    def test_heal_memory_usage_triggers_gc_above_threshold(self):
+        with patch.object(self.monitor, "get_memory_rss_mb", side_effect=[405.0, 310.0]), \
+             patch.object(self.monitor.gc, "collect") as mock_gc:
+            res = self.monitor.heal_memory_usage(warn_mb=380.0, critical_mb=450.0)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["repaired"])
+        self.assertEqual(res["rss_mb"], 310.0)
+        self.assertTrue(mock_gc.called)
+
+    def test_heal_memory_usage_reports_critical_when_still_high(self):
+        with patch.object(self.monitor, "get_memory_rss_mb", side_effect=[470.0, 462.0]), \
+             patch.object(self.monitor.gc, "collect"):
+            res = self.monitor.heal_memory_usage(warn_mb=380.0, critical_mb=450.0)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["rss_mb"], 462.0)
+
+    def test_pooled_http_session_used_in_production_modules(self):
+        class _FakeSession:
+            def __init__(self):
+                self.calls = []
+
+            def get(self, url, **kwargs):
+                self.calls.append(("GET", url))
+                return "ok-get"
+
+            def post(self, url, **kwargs):
+                self.calls.append(("POST", url))
+                return "ok-post"
+
+            def patch(self, url, **kwargs):
+                self.calls.append(("PATCH", url))
+                return "ok-patch"
+
+        sess = _FakeSession()
+        with patch.object(self.aqi_api, "_HTTP_SESSION", sess), \
+             patch.object(self.ai_chat, "_HTTP_SESSION", sess), \
+             patch.object(self.cloud_sync, "_HTTP_SESSION", sess), \
+             patch.object(self.monitor, "_HTTP_SESSION", sess):
+            self.assertEqual(self.aqi_api._http_get("https://example.com/aqi"), "ok-get")
+            self.assertEqual(self.ai_chat._http_post("https://example.com/llm"), "ok-post")
+            self.assertEqual(self.cloud_sync._http_patch("https://example.com/gist"), "ok-patch")
+            self.assertEqual(self.monitor._http_get("https://example.com/models"), "ok-get")
+        self.assertEqual(len(sess.calls), 4)
+
+    def test_bot_hardening_checks_present(self):
+        bot_file = Path(__file__).with_name("bot.py")
+        source = bot_file.read_text(encoding="utf-8")
+        compile(source, str(bot_file), "exec")
+        self.assertIn("hmac.compare_digest", source)
+        self.assertNotIn("⭐", source)
+        self.assertIn("asyncio.to_thread(toggle_favorite", source)
+        self.assertIn("except RetryAfter", source)
+        self.assertIn("heal_memory_usage", source)
 
 if __name__ == "__main__":
     unittest.main()

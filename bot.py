@@ -38,6 +38,7 @@ from telegram.ext import (
 from aqi_api import (
     POLLUTANTS,
     REGIONS,
+    aqi_level_info,
     clear_cache,
     fetch_all,
     find_nearest_stations,
@@ -53,6 +54,7 @@ from aqi_api import (
     get_cache_info,
     heal_moenv_api,
     is_using_stale_cache,
+    normalize_county,
     normalize_pollutant,
     query_with_all,
 )
@@ -95,15 +97,25 @@ from monitor import (
 )
 from scheduler import (
     DAY_NAMES,
+    MAX_ALERT_THRESHOLD,
+    MIN_ALERT_THRESHOLD,
+    add_alert,
     add_schedule,
+    delete_alert,
     delete_schedule,
+    disable_user_alerts,
     disable_user_schedules,
+    evaluate_threshold_alerts,
     format_days_label,
+    get_total_alert_count,
     get_total_schedule_count,
+    get_user_alerts,
     get_user_schedules,
+    parse_threshold_int,
     parse_time_str,
     pop_due_schedules,
     reset_cache as reset_scheduler_cache,
+    toggle_alert,
     toggle_schedule,
 )
 from stats import (
@@ -138,6 +150,7 @@ _TEMP_STATE_MAX_ITEMS = 500
 _pending_broadcasts: dict[int, str] = {}
 _pending_pollutant_gps: dict[int, str] = {}
 _notify_drafts: dict[int, dict] = {}
+_alert_drafts: dict[int, dict] = {}
 _temp_state_ts: dict[tuple[str, int], float] = {}
 _ai_chat_users: set[int] = get_ai_chat_users()
 _bg_tasks: set[asyncio.Task] = set()
@@ -164,6 +177,7 @@ def _prune_temp_states(now: float | None = None) -> int:
         "bc": _pending_broadcasts,
         "gps": _pending_pollutant_gps,
         "ntf": _notify_drafts,
+        "alt": _alert_drafts,
     }
     for key, ts in list(_temp_state_ts.items()):
         bucket, uid = key
@@ -247,6 +261,9 @@ def main_menu_inline() -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton("每週定時通知", callback_data="ntf:list"),
+            InlineKeyboardButton("空品惡化預警", callback_data="alt:list"),
+        ],
+        [
             InlineKeyboardButton("問答對話", callback_data="ai:open"),
         ],
     ])
@@ -291,7 +308,10 @@ def notify_list_inline(user_id: int) -> InlineKeyboardMarkup:
             InlineKeyboardButton(tog_txt, callback_data=f"ntf:tog:{sid}"),
             InlineKeyboardButton("刪除", callback_data=f"ntf:del:{sid}"),
         ])
-    rows.append([InlineKeyboardButton("新增定時通知", callback_data="ntf:new")])
+    rows.append([
+        InlineKeyboardButton("新增定時通知", callback_data="ntf:new"),
+        InlineKeyboardButton("空品惡化預警", callback_data="alt:list"),
+    ])
     rows.append([InlineKeyboardButton("主選單", callback_data="menu")])
     return InlineKeyboardMarkup(rows)
 
@@ -359,6 +379,165 @@ def notify_time_inline() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("自行輸入時間（例：07:15）", callback_data="ntf:custom_time")],
         [InlineKeyboardButton("返回排程清單", callback_data="ntf:list")],
     ])
+
+def _format_alert_list_html(user_id: int) -> str:
+    items = get_user_alerts(user_id)
+    if not items:
+        return (
+            "<b>空品惡化主動預警（自訂 AQI 閾值）</b>\n"
+            "<blockquote>目前尚未設定任何預警規則。\n"
+            "可自由選擇「縣市」或「單一測站」，並自訂觸發門檻（例：AQI >= 101 橘警或任意 1~500 數值）。\n"
+            "系統將隨背景巡檢自動偵測，超標即主動推播通知（內建防洗版冷卻機制）。</blockquote>"
+        )
+    lines = []
+    for i, a in enumerate(items, start=1):
+        icon = "[啟用]" if a.get("enabled", True) else "[暫停]"
+        kind = "測站" if a.get("target_type") == "station" else "縣市"
+        lines.append(
+            f"{i}. {icon} {kind}：<b>{html.escape(str(a['target']))}</b>｜AQI &gt;= <code>{int(a['threshold'])}</code>"
+        )
+    return (
+        "<b>我的空品惡化預警規則</b>\n"
+        "<blockquote>" + "\n".join(lines) + "</blockquote>\n"
+        "亦可使用快速指令：<code>/alert 臺中 101</code> 或 <code>/alert 西屯 120</code>"
+    )
+
+
+def alert_list_inline(user_id: int) -> InlineKeyboardMarkup:
+    items = get_user_alerts(user_id)
+    rows = []
+    for a in items:
+        aid = a["id"]
+        label = f"{a['target']} >={int(a['threshold'])}"
+        tog_txt = f"暫停 {label}" if a.get("enabled", True) else f"啟用 {label}"
+        rows.append([
+            InlineKeyboardButton(tog_txt, callback_data=f"alt:tog:{aid}"),
+            InlineKeyboardButton("刪除", callback_data=f"alt:del:{aid}"),
+        ])
+    rows.append([
+        InlineKeyboardButton("新增縣市預警", callback_data="alt:new_c"),
+        InlineKeyboardButton("新增測站預警", callback_data="alt:new_s"),
+    ])
+    rows.append([
+        InlineKeyboardButton("每週定時通知", callback_data="ntf:list"),
+        InlineKeyboardButton("主選單", callback_data="menu"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def alert_region_inline(mode: str = "county") -> InlineKeyboardMarkup:
+    prefix = "alt:sr" if mode == "station" else "alt:r"
+    rows = [
+        [
+            InlineKeyboardButton("北部地區", callback_data=f"{prefix}:north"),
+            InlineKeyboardButton("中部地區", callback_data=f"{prefix}:central"),
+        ],
+        [
+            InlineKeyboardButton("南部地區", callback_data=f"{prefix}:south"),
+            InlineKeyboardButton("東部與離島", callback_data=f"{prefix}:east_island"),
+        ],
+    ]
+    if mode == "station":
+        rows.append([InlineKeyboardButton("直接輸入測站名稱（例：西屯、板橋）", callback_data="alt:type_s")])
+    rows.append([InlineKeyboardButton("返回預警清單", callback_data="alt:list")])
+    return InlineKeyboardMarkup(rows)
+
+
+def alert_counties_inline(rkey: str, mode: str = "county") -> InlineKeyboardMarkup:
+    _, counties = REGIONS[rkey]
+    prefix = "alt:sc" if mode == "station" else "alt:c"
+    back_cb = "alt:new_s" if mode == "station" else "alt:new_c"
+    rows = [
+        [InlineKeyboardButton(c, callback_data=f"{prefix}:{c}") for c in counties[i:i + 3]]
+        for i in range(0, len(counties), 3)
+    ]
+    rows.append([InlineKeyboardButton("返回區域選單", callback_data=back_cb)])
+    return InlineKeyboardMarkup(rows)
+
+
+def alert_stations_inline(county: str, sites: list[dict]) -> InlineKeyboardMarkup:
+    names = sorted({str(s["sitename"]) for s in sites if s.get("sitename")})
+    rows = [
+        [InlineKeyboardButton(name, callback_data=f"alt:s:{name}") for name in names[i:i + 3]]
+        for i in range(0, len(names), 3)
+    ]
+    rows.append([InlineKeyboardButton("直接輸入測站名稱", callback_data="alt:type_s")])
+    rows.append([InlineKeyboardButton("返回區域選單", callback_data="alt:new_s")])
+    return InlineKeyboardMarkup(rows)
+
+
+def alert_threshold_inline() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("51 普通", callback_data="alt:th:51"),
+            InlineKeyboardButton("101 橘警", callback_data="alt:th:101"),
+        ],
+        [
+            InlineKeyboardButton("151 紅害", callback_data="alt:th:151"),
+            InlineKeyboardButton("201 紫爆", callback_data="alt:th:201"),
+        ],
+        [InlineKeyboardButton("自行輸入數值（1~500）", callback_data="alt:custom_th")],
+        [InlineKeyboardButton("返回預警清單", callback_data="alt:list")],
+    ])
+
+
+def _resolve_alert_target(raw_name: str, all_sites: list[dict]) -> tuple[str | None, str | None, list[str]]:
+    cleaned = raw_name.strip()
+    if not cleaned:
+        return None, None, []
+    all_counties = {c for _, cs in REGIONS.values() for c in cs}
+    norm = normalize_county(cleaned)
+    if norm in all_counties:
+        return "county", norm, []
+    for c in all_counties:
+        if c.startswith(norm) and len(norm) >= 2:
+            return "county", c, []
+    exact_sites = sorted({s["sitename"] for s in all_sites if s.get("sitename") == cleaned})
+    if exact_sites:
+        return "station", exact_sites[0], []
+    partial_sites = sorted({
+        s["sitename"] for s in all_sites
+        if s.get("sitename") and cleaned in s["sitename"]
+    })
+    if len(partial_sites) == 1:
+        return "station", partial_sites[0], []
+    return None, None, partial_sites[:12]
+
+
+def _format_threshold_alert_push_html(alert: dict, cur_aqi: int, matched_sites: list[dict]) -> str:
+    dot, level_txt, _ = aqi_level_info(cur_aqi)
+    kind = "測站" if alert.get("target_type") == "station" else "縣市"
+    target = str(alert.get("target", ""))
+    threshold = int(alert.get("threshold", 101))
+    peak_site = max(matched_sites, key=lambda s: float(s.get("aqi") or 0.0))
+    pm25 = peak_site.get("pm25")
+    pm25_txt = f"{pm25:.1f} μg/m³" if pm25 is not None else "—"
+    pub = peak_site.get("publishtime") or "最新"
+    if alert.get("target_type") == "county":
+        valid_aqis = [float(s["aqi"]) for s in matched_sites if s.get("aqi") is not None]
+        avg_aqi = round(sum(valid_aqis) / len(valid_aqis), 1) if valid_aqis else cur_aqi
+        detail_line = (
+            f"• 最高測站：<b>{html.escape(str(peak_site.get('sitename', '')))}</b>"
+            f"（AQI <b>{cur_aqi}</b>｜PM2.5 {pm25_txt}）\n"
+            f"• 縣市平均 AQI：<b>{avg_aqi}</b>（共 {len(valid_aqis)} 站）"
+        )
+    else:
+        county_lbl = str(peak_site.get("county", ""))
+        detail_line = (
+            f"• 所屬縣市：{html.escape(county_lbl)}\n"
+            f"• 測站 PM2.5：<b>{pm25_txt}</b>"
+        )
+    return (
+        f"<b>空品惡化預警通知（{kind}：{html.escape(target)}）</b>\n"
+        "<blockquote>"
+        f"• 目前狀態：{dot} AQI <b>{cur_aqi}</b>（{level_txt}）\n"
+        f"• 觸發條件：AQI &gt;= <code>{threshold}</code>\n"
+        f"{detail_line}\n"
+        f"• 發布時間：<code>{html.escape(str(pub))}</code>"
+        "</blockquote>\n"
+        "外出建議配戴口罩並減少戶外劇烈活動。"
+    )
+
 
 
 def guide_tabs_inline(active: str = "aqi") -> InlineKeyboardMarkup:
@@ -583,7 +762,10 @@ def county_action_buttons(county_name: str, user_id: int) -> InlineKeyboardMarku
             InlineKeyboardButton("雙城對比", callback_data=f"pk_pick2:{county_name}"),
         ],
         [
+            InlineKeyboardButton("設定此縣市預警", callback_data=f"alt:c:{county_name}"),
             InlineKeyboardButton("立即更新", callback_data=f"refresh:{county_name}"),
+        ],
+        [
             InlineKeyboardButton("主選單", callback_data="menu"),
         ],
     ])
@@ -939,6 +1121,7 @@ async def send_health(target_msg):
     else:
         llm_txt = "[未設定]"
     sched_cnt = get_total_schedule_count()
+    alert_cnt = get_total_alert_count()
     sched_engine = "[運行中]" if (_scheduler_task is not None and not _scheduler_task.done()) else "[未啟動]"
     mon_engine = "[運行中]" if (_monitor_task is not None and not _monitor_task.done()) else "[未啟動]"
     email_txt = f"[已啟用] {get_email_backend()}" if is_email_alert_enabled() else "[未設定]"
@@ -966,7 +1149,7 @@ async def send_health(target_msg):
         f"• 環境變數：MOENV {env_moenv} ｜ TG {env_tg} ｜ ADMIN {env_admin}\n"
         f"• 雲端同步（Gist）：{gist_txt}\n"
         f"• 開源大模型（AI）：{llm_txt}\n"
-        f"• 定時排程引擎：{sched_engine}（啟用中 <b>{sched_cnt}</b> 組）\n"
+        f"• 定時排程引擎：{sched_engine}（排程 <b>{sched_cnt}</b> 組｜預警 <b>{alert_cnt}</b> 組）\n"
         f"• 自動巡檢告警：{mon_engine} ｜ Email：{email_txt}（可用 /test_alert 測試）\n"
         f"• 資料目錄：{env_data_dir}（{'可寫入' if writable else '不可寫入'}）\n"
         f"• 上次全系統自癒：{html.escape(str(_last_heal_summary.get('checked_at') or '尚未執行'))}"
@@ -1091,6 +1274,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• /rank — 全臺最佳／最差 Top 5 紅黑榜\n"
         "• /fav — 我的關注縣市\n"
         "• /notify — 設定每週定時推播通知\n"
+        "• /alert — 設定縣市或測站 AQI 超標主動預警（可自訂數值）\n"
         "• /ask 問題 — 單次問答\n"
         "• /chat — 開啟或關閉連續對話模式\n"
         "• /guide — 空品分級標準與污染物說明\n"
@@ -1121,6 +1305,66 @@ async def notify_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _format_notify_list_html(user_id),
         parse_mode=ParseMode.HTML,
         reply_markup=notify_list_inline(user_id),
+    )
+
+
+async def alert_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if await _check_maintenance(update.message, user_id):
+        return
+    _alert_drafts.pop(user_id, None)
+    raw = (update.message.text or "").strip()
+    parts = raw.split()
+    if len(parts) >= 3:
+        raw_target = parts[1]
+        threshold = parse_threshold_int(" ".join(parts[2:]))
+        if threshold is None:
+            await update.message.reply_text(
+                f"AQI 閾值格式不正確，請輸入 {MIN_ALERT_THRESHOLD}~{MAX_ALERT_THRESHOLD} 的整數，例如：<code>/alert 臺中 101</code> 或 <code>/alert 西屯 120</code>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=alert_list_inline(user_id),
+            )
+            return
+        all_sites = await asyncio.to_thread(fetch_all)
+        t_type, resolved, candidates = _resolve_alert_target(raw_target, all_sites)
+        if t_type and resolved:
+            _, msg_txt, _ = await asyncio.to_thread(add_alert, user_id, t_type, resolved, threshold)
+            await update.message.reply_text(
+                f"{msg_txt}\n\n" + _format_alert_list_html(user_id),
+                parse_mode=ParseMode.HTML,
+                reply_markup=alert_list_inline(user_id),
+            )
+            return
+        if candidates:
+            _alert_drafts[user_id] = {
+                "target_type": "station",
+                "target": None,
+                "preset_threshold": threshold,
+                "awaiting_station": False,
+                "awaiting_threshold": False,
+            }
+            _touch_temp_state("alt", user_id)
+            rows = [
+                [InlineKeyboardButton(name, callback_data=f"alt:s:{name}") for name in candidates[i:i + 3]]
+                for i in range(0, len(candidates), 3)
+            ]
+            rows.append([InlineKeyboardButton("返回預警清單", callback_data="alt:list")])
+            await update.message.reply_text(
+                f"找到多個符合「<b>{html.escape(raw_target)}</b>」的測站，請點選要設定 AQI &gt;= <code>{threshold}</code> 的測站：",
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup(rows),
+            )
+            return
+        await update.message.reply_text(
+            f"找不到縣市或測站「<b>{html.escape(raw_target)}</b>」，請改用下方互動選單選擇：",
+            parse_mode=ParseMode.HTML,
+            reply_markup=alert_list_inline(user_id),
+        )
+        return
+    await update.message.reply_text(
+        _format_alert_list_html(user_id),
+        parse_mode=ParseMode.HTML,
+        reply_markup=alert_list_inline(user_id),
     )
 
 
@@ -1421,7 +1665,7 @@ def _build_digest_status() -> str:
     return (
         f"運行模式：{mode}｜持續運行：{uptime}\n"
         f"環境部快取：{cache['station_count']} 站（{'降級快取' if cache['stale'] else '正常'}）\n"
-        f"AI 模型：{llm}｜啟用排程：{get_total_schedule_count()} 組"
+        f"AI 模型：{llm}｜排程：{get_total_schedule_count()} 組｜預警：{get_total_alert_count()} 組"
         + (f"｜記憶體：{rss:.1f} MB" if (rss := get_memory_rss_mb()) is not None else "")
     )
 
@@ -1837,6 +2081,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 except Forbidden:
                     failed += 1
                     await asyncio.to_thread(disable_user_schedules, uid)
+                    await asyncio.to_thread(disable_user_alerts, uid)
                 except Exception:
                     failed += 1
                 await asyncio.sleep(0.05)
@@ -1988,6 +2233,157 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif act == "del":
             delete_schedule(user_id, arg)
             await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+    elif data.startswith("alt:"):
+        parts = data.split(":", 2)
+        act = parts[1]
+        arg = parts[2] if len(parts) > 2 else ""
+        if act == "list":
+            _alert_drafts.pop(user_id, None)
+            await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline(user_id))
+        elif act == "new_c":
+            _alert_drafts[user_id] = {
+                "target_type": "county",
+                "target": None,
+                "awaiting_station": False,
+                "awaiting_threshold": False,
+            }
+            _touch_temp_state("alt", user_id)
+            await _edit_or_reply(
+                q.message,
+                "<b>新增縣市空品預警（步驟 1/2）</b>\n請選擇要監控的區域或縣市：",
+                alert_region_inline("county"),
+            )
+        elif act == "new_s":
+            _alert_drafts[user_id] = {
+                "target_type": "station",
+                "target": None,
+                "awaiting_station": False,
+                "awaiting_threshold": False,
+            }
+            _touch_temp_state("alt", user_id)
+            await _edit_or_reply(
+                q.message,
+                "<b>新增測站空品預警（步驟 1/2）</b>\n請選擇區域以挑選測站，或直接輸入測站名稱：",
+                alert_region_inline("station"),
+            )
+        elif act == "type_s":
+            _alert_drafts[user_id] = {
+                "target_type": "station",
+                "target": None,
+                "awaiting_station": True,
+                "awaiting_threshold": False,
+            }
+            _touch_temp_state("alt", user_id)
+            await q.message.reply_text(
+                "請直接輸入測站名稱（例如 <code>西屯</code>、<code>板橋</code>、<code>左營</code>、<code>埔里</code>）：",
+                parse_mode=ParseMode.HTML,
+            )
+        elif act == "r" and arg in REGIONS:
+            rname, _ = REGIONS[arg]
+            await _edit_or_reply(
+                q.message,
+                f"<b>新增縣市空品預警（步驟 1/2）</b>\n{rname} — 請選擇縣市：",
+                alert_counties_inline(arg, "county"),
+            )
+        elif act == "sr" and arg in REGIONS:
+            rname, _ = REGIONS[arg]
+            await _edit_or_reply(
+                q.message,
+                f"<b>新增測站空品預警（步驟 1/2）</b>\n{rname} — 請先選擇縣市以列出測站：",
+                alert_counties_inline(arg, "station"),
+            )
+        elif act == "sc":
+            all_sites = await asyncio.to_thread(fetch_all)
+            county_sites = [s for s in all_sites if s.get("county") == arg]
+            if not county_sites:
+                await _edit_or_reply(
+                    q.message,
+                    f"暫時無法取得 <b>{html.escape(arg)}</b> 測站清單，請稍後再試或改用輸入測站名稱。",
+                    alert_region_inline("station"),
+                )
+                return
+            await _edit_or_reply(
+                q.message,
+                f"<b>新增測站空品預警（步驟 1/2）</b>\n已選縣市：<b>{html.escape(arg)}</b>，請選擇測站：",
+                alert_stations_inline(arg, county_sites),
+            )
+        elif act == "c":
+            _alert_drafts[user_id] = {
+                "target_type": "county",
+                "target": arg,
+                "awaiting_station": False,
+                "awaiting_threshold": False,
+            }
+            _touch_temp_state("alt", user_id)
+            await _edit_or_reply(
+                q.message,
+                f"<b>新增縣市空品預警（步驟 2/2）</b>\n"
+                f"監控縣市：<b>{html.escape(arg)}</b>（以縣市內最高測站 AQI 判斷）\n"
+                f"請選擇觸發通知的 AQI 門檻，或點選自行輸入任意數值（{MIN_ALERT_THRESHOLD}~{MAX_ALERT_THRESHOLD}）：",
+                alert_threshold_inline(),
+            )
+        elif act == "s":
+            prev = _alert_drafts.get(user_id) or {}
+            preset_th = prev.get("preset_threshold")
+            if isinstance(preset_th, int):
+                _alert_drafts.pop(user_id, None)
+                _, msg_txt, _ = await asyncio.to_thread(add_alert, user_id, "station", arg, preset_th)
+                await _edit_or_reply(
+                    q.message,
+                    f"{msg_txt}\n\n" + _format_alert_list_html(user_id),
+                    alert_list_inline(user_id),
+                )
+                return
+            _alert_drafts[user_id] = {
+                "target_type": "station",
+                "target": arg,
+                "awaiting_station": False,
+                "awaiting_threshold": False,
+            }
+            _touch_temp_state("alt", user_id)
+            await _edit_or_reply(
+                q.message,
+                f"<b>新增測站空品預警（步驟 2/2）</b>\n"
+                f"監控測站：<b>{html.escape(arg)}</b>\n"
+                f"請選擇觸發通知的 AQI 門檻，或點選自行輸入任意數值（{MIN_ALERT_THRESHOLD}~{MAX_ALERT_THRESHOLD}）：",
+                alert_threshold_inline(),
+            )
+        elif act == "custom_th":
+            draft = _alert_drafts.get(user_id)
+            if not draft or not draft.get("target"):
+                await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline(user_id))
+                return
+            draft["awaiting_threshold"] = True
+            _touch_temp_state("alt", user_id)
+            kind = "測站" if draft.get("target_type") == "station" else "縣市"
+            await q.message.reply_text(
+                f"請直接輸入 {kind}「<b>{html.escape(str(draft['target']))}</b>」要觸發通知的 AQI 數值"
+                f"（{MIN_ALERT_THRESHOLD}~{MAX_ALERT_THRESHOLD} 整數，例如 <code>80</code>、<code>101</code>、<code>135</code>）：",
+                parse_mode=ParseMode.HTML,
+            )
+        elif act == "th":
+            draft = _alert_drafts.pop(user_id, None)
+            if not draft or not draft.get("target"):
+                await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline(user_id))
+                return
+            val = parse_threshold_int(arg)
+            if val is None:
+                await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline(user_id))
+                return
+            _, msg_txt, _ = await asyncio.to_thread(
+                add_alert, user_id, str(draft.get("target_type", "county")), str(draft["target"]), val
+            )
+            await _edit_or_reply(
+                q.message,
+                f"{msg_txt}\n\n" + _format_alert_list_html(user_id),
+                alert_list_inline(user_id),
+            )
+        elif act == "tog":
+            await asyncio.to_thread(toggle_alert, user_id, arg)
+            await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline(user_id))
+        elif act == "del":
+            await asyncio.to_thread(delete_alert, user_id, arg)
+            await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline(user_id))
     elif data == "pol_menu":
         await _edit_or_reply(
             q.message,
@@ -2161,6 +2557,69 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    alert_draft = _alert_drafts.get(user_id)
+    if alert_draft and alert_draft.get("awaiting_station"):
+        all_sites = await asyncio.to_thread(fetch_all)
+        exact = sorted({s["sitename"] for s in all_sites if s.get("sitename") == text})
+        matches = exact or sorted({s["sitename"] for s in all_sites if s.get("sitename") and text in s["sitename"]})
+        if not matches:
+            await update.message.reply_text(
+                f"找不到名稱包含「<b>{html.escape(text)}</b>」的測站，請重新輸入測站名（例：<code>西屯</code>、<code>板橋</code>）或改用選單：",
+                parse_mode=ParseMode.HTML,
+                reply_markup=alert_region_inline("station"),
+            )
+            return
+        if len(matches) == 1:
+            sname = matches[0]
+            alert_draft["target_type"] = "station"
+            alert_draft["target"] = sname
+            alert_draft["awaiting_station"] = False
+            _touch_temp_state("alt", user_id)
+            await update.message.reply_text(
+                f"<b>新增測站空品預警（步驟 2/2）</b>\n"
+                f"監控測站：<b>{html.escape(sname)}</b>\n"
+                f"請選擇觸發通知的 AQI 門檻，或點選自行輸入任意數值（{MIN_ALERT_THRESHOLD}~{MAX_ALERT_THRESHOLD}）：",
+                parse_mode=ParseMode.HTML,
+                reply_markup=alert_threshold_inline(),
+            )
+            return
+        alert_draft["awaiting_station"] = False
+        rows = [
+            [InlineKeyboardButton(name, callback_data=f"alt:s:{name}") for name in matches[i:i + 3]]
+            for i in range(0, min(len(matches), 12), 3)
+        ]
+        rows.append([InlineKeyboardButton("重新輸入測站名稱", callback_data="alt:type_s")])
+        await update.message.reply_text(
+            f"找到多個符合「<b>{html.escape(text)}</b>」的測站，請點選其中一座：",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+        return
+
+    if alert_draft and alert_draft.get("awaiting_threshold") and alert_draft.get("target"):
+        parsed_th = parse_threshold_int(text)
+        if parsed_th is None:
+            await update.message.reply_text(
+                f"數值格式不正確，請輸入 {MIN_ALERT_THRESHOLD}~{MAX_ALERT_THRESHOLD} 的整數（例：<code>85</code>、<code>101</code>），或點選下方預設按鈕：",
+                parse_mode=ParseMode.HTML,
+                reply_markup=alert_threshold_inline(),
+            )
+            return
+        _alert_drafts.pop(user_id, None)
+        _, msg_txt, _ = await asyncio.to_thread(
+            add_alert,
+            user_id,
+            str(alert_draft.get("target_type", "county")),
+            str(alert_draft["target"]),
+            parsed_th,
+        )
+        await update.message.reply_text(
+            f"{msg_txt}\n\n" + _format_alert_list_html(user_id),
+            parse_mode=ParseMode.HTML,
+            reply_markup=alert_list_inline(user_id),
+        )
+        return
+
     if user_id in _ai_chat_users:
         await _reply_ai(update.message, user_id, text, ai_chat_inline())
         return
@@ -2227,7 +2686,8 @@ async def _schedule_loop(app: Application):
                         )
                     except Forbidden:
                         disabled_n = await asyncio.to_thread(disable_user_schedules, uid)
-                        logger.info("使用者 %s 已封鎖機器人，已自動停用其 %d 組定時排程。", uid, disabled_n)
+                        disabled_a = await asyncio.to_thread(disable_user_alerts, uid)
+                        logger.info("使用者 %s 已封鎖機器人，已自動停用 %d 組排程與 %d 組預警。", uid, disabled_n, disabled_a)
                     except Exception as exc:
                         logger.warning("推播定時通知給 %s 失敗：%s", uid, exc)
                     await asyncio.sleep(0.05)
@@ -2312,6 +2772,58 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
             pass
 
 
+async def _check_and_dispatch_threshold_alerts(app: Application | None = None) -> int:
+    target_app = app or _bot_app
+    if target_app is None or get_total_alert_count() <= 0:
+        return 0
+    all_sites = await asyncio.to_thread(fetch_all)
+    if not all_sites:
+        return 0
+    triggered = await asyncio.to_thread(evaluate_threshold_alerts, all_sites)
+    sent = 0
+    for uid, alert, cur_aqi, matched_sites in triggered:
+        msg_html = _format_threshold_alert_push_html(alert, cur_aqi, matched_sites)
+        county_for_btn = (
+            str(alert["target"])
+            if alert.get("target_type") == "county"
+            else str(matched_sites[0].get("county", ""))
+        )
+        btn_row = []
+        if county_for_btn:
+            btn_row.append(InlineKeyboardButton(f"查看 {county_for_btn} 圖表", callback_data=f"county:{county_for_btn}"))
+        btn_row.append(InlineKeyboardButton("管理預警", callback_data="alt:list"))
+        markup = InlineKeyboardMarkup([btn_row])
+        try:
+            await target_app.bot.send_message(
+                chat_id=uid,
+                text=msg_html,
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+            )
+            sent += 1
+        except RetryAfter as exc:
+            wait_s = min(float(getattr(exc, "retry_after", 1.0)) + 0.5, 30.0)
+            await asyncio.sleep(wait_s)
+            try:
+                await target_app.bot.send_message(
+                    chat_id=uid,
+                    text=msg_html,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=markup,
+                )
+                sent += 1
+            except Exception as exc2:
+                logger.warning("重試推播空品預警給 %s 失敗：%s", uid, exc2)
+        except Forbidden:
+            await asyncio.to_thread(disable_user_alerts, uid)
+            await asyncio.to_thread(disable_user_schedules, uid)
+            logger.info("使用者 %s 已封鎖機器人，已自動停用其空品預警與定時排程。", uid)
+        except Exception as exc:
+            logger.warning("推播空品預警給 %s 失敗：%s", uid, exc)
+        await asyncio.sleep(0.05)
+    return sent
+
+
 async def _health_monitor_loop(app: Application | None = None):
     await asyncio.sleep(120)
     while True:
@@ -2338,6 +2850,7 @@ async def _health_monitor_loop(app: Application | None = None):
                     summary,
                     actions,
                 )
+            await _check_and_dispatch_threshold_alerts(app or _bot_app)
         except asyncio.CancelledError:
             break
         except Exception as exc:
@@ -2378,6 +2891,7 @@ async def post_init(app: Application):
         BotCommand("start", "開啟互動主選單與功能介紹"),
         BotCommand("pollutant", "依指定污染物查詢（PM2.5/PM10/O3/NO2/SO2/CO）"),
         BotCommand("notify", "設定每週固定時間自動推播空品通知"),
+        BotCommand("alert", "設定縣市或測站 AQI 超標主動預警（可自訂數值）"),
         BotCommand("ask", "向開源 AI 大模型提問（結合即時空品）"),
         BotCommand("chat", "開啟或退出 AI 連續對話模式"),
         BotCommand("overview", "全臺 22 縣市平均 AQI 總覽圖"),
@@ -2454,6 +2968,7 @@ def _build_application(use_webhook: bool) -> Application:
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("guide", guide_cmd))
     app.add_handler(CommandHandler("notify", notify_cmd))
+    app.add_handler(CommandHandler("alert", alert_cmd))
     app.add_handler(CommandHandler("ask", ask_cmd))
     app.add_handler(CommandHandler("chat", chat_cmd))
     app.add_handler(CommandHandler("privacy", privacy_cmd))

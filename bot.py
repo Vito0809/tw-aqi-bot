@@ -24,7 +24,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction, ParseMode
-from telegram.error import Conflict, NetworkError, TimedOut
+from telegram.error import BadRequest, Conflict, Forbidden, NetworkError, RetryAfter, TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -50,6 +50,7 @@ from aqi_api import (
     format_rank_html,
     format_scenario_html,
     get_cache_info,
+    heal_moenv_api,
     is_using_stale_cache,
     normalize_pollutant,
     query_with_all,
@@ -73,9 +74,15 @@ from ai_chat import (
     is_llm_enabled,
     probe_and_repair_llm,
 )
-from cloud_sync import flush_now, is_cloud_sync_enabled, pull_all_from_gist
+from cloud_sync import (
+    flush_now,
+    get_sync_status,
+    heal_cloud_sync,
+    heal_local_storage,
+    is_cloud_sync_enabled,
+    pull_all_from_gist,
+)
 from monitor import (
-    check_llm_health,
     get_digest_interval_hours,
     get_email_backend,
     install_log_buffer,
@@ -87,11 +94,13 @@ from scheduler import (
     DAY_NAMES,
     add_schedule,
     delete_schedule,
+    disable_user_schedules,
     format_days_label,
     get_total_schedule_count,
     get_user_schedules,
     parse_time_str,
     pop_due_schedules,
+    reset_cache as reset_scheduler_cache,
     toggle_schedule,
 )
 from stats import (
@@ -105,6 +114,7 @@ from stats import (
     get_stats_summary,
     is_admin,
     record_query,
+    reset_cache as reset_stats_cache,
     reset_stats,
 )
 from storage import get_ai_chat_users, get_favorites, set_ai_chat_mode, toggle_favorite
@@ -131,6 +141,8 @@ _digest_task: asyncio.Task | None = None
 _bot_app: Application | None = None
 _bot_ready = False
 _conflict_streak = 0
+_network_error_streak = 0
+_last_heal_summary: dict[str, object] = {"checked_at": "", "ok": True, "repaired": 0, "failed": 0}
 
 
 def _spawn_bg(coro) -> asyncio.Task:
@@ -777,7 +789,7 @@ def admin_panel_inline() -> InlineKeyboardMarkup:
             InlineKeyboardButton("重置統計", callback_data="admin:reset_confirm"),
         ],
         [
-            InlineKeyboardButton("檢測並修復 AI", callback_data="admin:repair_llm"),
+            InlineKeyboardButton("全系統自癒檢測", callback_data="admin:heal"),
             InlineKeyboardButton("重啟機器人", callback_data="admin:restart_confirm"),
         ],
     ])
@@ -798,7 +810,8 @@ async def send_admin_panel(target_msg):
         "• /export_stats — 匯出完整統計報表 CSV 檔\n"
         "• /test_alert — 測試 Telegram 與 Email 告警通道\n"
         "• /send_logs — 立即寄送本期系統日誌匯總信\n"
-        "• /repair_llm — 主動檢測 AI 模型並自動切換健康備援\n"
+        "• /heal — 全系統 6 大模組主動檢測與自我修復\n"
+        "• /repair_llm — 單獨檢測 AI 模型並切換健康備援\n"
         "• /broadcast <code>公告內容</code> — 全體用戶推播（含預覽確認）\n"
         "• /maintenance <code>on|off [公告]</code> — 切換維護模式\n"
         "• /reset_stats — 清空全部統計資料（含二次確認）\n"
@@ -871,7 +884,12 @@ async def send_health(target_msg):
     admin_count = len(get_admin_ids())
     env_admin = f"[已設定] {admin_count} 人" if admin_count else "[未設定]"
     env_data_dir = f"<code>{html.escape(str(data_dir))}</code>"
-    gist_txt = "[已啟用] 重啟自動還原" if is_cloud_sync_enabled() else "[未設定]"
+    if is_cloud_sync_enabled():
+        sync_st = get_sync_status()
+        pending_n = int(sync_st["pending_count"])
+        gist_txt = f"[已啟用] 待補送 {pending_n} 筆" if pending_n else "[已啟用] 同步正常"
+    else:
+        gist_txt = "[未設定]"
     if is_llm_enabled():
         llm_st = get_llm_status()
         active_m = str(llm_st["active_model"])
@@ -914,7 +932,8 @@ async def send_health(target_msg):
         f"• 開源大模型（AI）：{llm_txt}\n"
         f"• 定時排程引擎：{sched_engine}（啟用中 <b>{sched_cnt}</b> 組）\n"
         f"• 自動巡檢告警：{mon_engine} ｜ Email：{email_txt}（可用 /test_alert 測試）\n"
-        f"• 資料目錄：{env_data_dir}（{'可寫入' if writable else '不可寫入'}）"
+        f"• 資料目錄：{env_data_dir}（{'可寫入' if writable else '不可寫入'}）\n"
+        f"• 上次全系統自癒：{html.escape(str(_last_heal_summary.get('checked_at') or '尚未執行'))}"
         "</blockquote>"
     )
     await target_msg.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=admin_panel_inline())
@@ -1431,6 +1450,153 @@ async def repair_llm_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_repair_llm(update.message)
 
 
+async def _heal_webhook_if_needed(app: Application | None, force: bool = False) -> dict[str, object]:
+    base_url = _get_webhook_url()
+    if not base_url:
+        return {"ok": True, "repaired": False, "detail": "Polling 模式（免 Webhook）", "action": ""}
+    if app is None:
+        return {"ok": True, "repaired": False, "detail": "略過（尚未初始化）", "action": ""}
+    expected = f"{base_url}/webhook"
+    secret = hashlib.sha256(TOKEN.encode("utf-8")).hexdigest()[:32]
+    try:
+        info = await app.bot.get_webhook_info()
+        has_err = bool(getattr(info, "last_error_message", ""))
+        mismatch = (info.url or "").rstrip("/") != expected
+        if mismatch or has_err or force:
+            if mismatch or has_err:
+                await app.bot.set_webhook(
+                    url=expected,
+                    secret_token=secret,
+                    drop_pending_updates=False,
+                    allowed_updates=Update.ALL_TYPES,
+                )
+                reason = "網址不一致" if mismatch else f"上次錯誤：{info.last_error_message}"
+                return {
+                    "ok": True,
+                    "repaired": True,
+                    "detail": f"Webhook 異常（{reason}）",
+                    "action": f"已自動重新註冊 Webhook：{expected}",
+                }
+        return {"ok": True, "repaired": False, "detail": f"Webhook 連線正常（待處理 {info.pending_update_count}）", "action": ""}
+    except Exception as exc:
+        return {
+            "ok": False,
+            "repaired": False,
+            "detail": f"Webhook 檢測／修復失敗：{exc}",
+            "action": "請確認 Render 對外 HTTPS 網址與 Telegram API 連線",
+        }
+
+
+def _heal_background_tasks(app: Application | None) -> dict[str, object]:
+    global _scheduler_task, _digest_task
+    if app is None:
+        return {"ok": True, "repaired": False, "detail": "背景任務略過", "action": ""}
+    restarted: list[str] = []
+    if _scheduler_task is None or _scheduler_task.done():
+        _scheduler_task = asyncio.create_task(_schedule_loop(app))
+        restarted.append("定時推播排程")
+    if _digest_task is None or _digest_task.done():
+        _digest_task = asyncio.create_task(_log_digest_loop())
+        restarted.append("定期日誌匯總")
+    if restarted:
+        names = "、".join(restarted)
+        return {
+            "ok": True,
+            "repaired": True,
+            "detail": f"偵測到背景協程中止（{names}）",
+            "action": f"已自動重新啟動 {names}",
+        }
+    return {"ok": True, "repaired": False, "detail": "背景排程與日誌協程運行正常", "action": ""}
+
+
+async def _run_system_self_heal(app: Application | None = None, force: bool = False) -> dict[str, object]:
+    global _last_heal_summary
+    target_app = app or _bot_app
+    data_dir = get_data_dir()
+    checks: list[tuple[str, dict[str, object]]] = []
+
+    # 1. Background worker task watchdog
+    checks.append(("背景任務", _heal_background_tasks(target_app)))
+
+    # 2. Local JSON storage integrity and Gist restore
+    storage_res = await asyncio.to_thread(heal_local_storage, data_dir)
+    if storage_res.get("repaired"):
+        reset_stats_cache()
+        reset_scheduler_cache()
+        _ai_chat_users.clear()
+        _ai_chat_users.update(get_ai_chat_users())
+    checks.append(("本機儲存", storage_res))
+
+    # 3. GitHub Gist pending sync queue flush
+    sync_res = await asyncio.to_thread(heal_cloud_sync, data_dir)
+    checks.append(("雲端同步", sync_res))
+
+    # 4. MOENV Open Data API & disk snapshot fallback
+    moenv_res = await asyncio.to_thread(heal_moenv_api, force)
+    checks.append(("環境部 API", moenv_res))
+
+    # 5. AI LLM active probe, failover & primary recovery
+    llm_res = await asyncio.to_thread(probe_and_repair_llm, force)
+    checks.append(("AI 模型", llm_res))
+
+    # 6. Telegram Webhook self-verification & re-registration
+    webhook_res = await _heal_webhook_if_needed(target_app, force=force)
+    checks.append(("Telegram 連線", webhook_res))
+
+    repaired_cnt = sum(1 for _, r in checks if r.get("repaired"))
+    failed_cnt = sum(1 for _, r in checks if not r.get("ok"))
+    checked_at = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    _last_heal_summary = {
+        "checked_at": checked_at,
+        "ok": failed_cnt == 0,
+        "repaired": repaired_cnt,
+        "failed": failed_cnt,
+    }
+    return {
+        "ok": failed_cnt == 0,
+        "repaired": repaired_cnt,
+        "failed": failed_cnt,
+        "checked_at": checked_at,
+        "checks": checks,
+    }
+
+
+async def send_system_heal(target_msg):
+    await target_msg.chat.send_action(ChatAction.TYPING)
+    report = await _run_system_self_heal(_bot_app, force=True)
+    lines: list[str] = []
+    for label, res in report["checks"]:
+        if not res.get("ok"):
+            tag = "[異常]"
+        elif res.get("repaired"):
+            tag = "[已自癒]"
+        else:
+            tag = "[正常]"
+        detail = html.escape(str(res.get("detail") or ""))
+        action = html.escape(str(res.get("action") or ""))
+        row = f"• <b>{label}</b>：{tag} {detail}"
+        if action:
+            row += f"（{action}）"
+        lines.append(row)
+    summary_badge = (
+        f"[存在 {report['failed']} 項異常]"
+        if report["failed"]
+        else (f"[完成 {report['repaired']} 項自動修復]" if report["repaired"] else "[全系統健康]")
+    )
+    text = (
+        f"<b>全系統自癒檢測報告</b> {summary_badge}\n"
+        f"檢測時間（UTC+8）：<code>{report['checked_at']}</code>\n"
+        "<blockquote>" + "\n".join(lines) + "</blockquote>"
+    )
+    await target_msg.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=admin_panel_inline())
+
+
+async def heal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await send_system_heal(update.message)
+
+
 async def maintenance_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global _maintenance_enabled, _maintenance_msg
     if not await _require_admin(update):
@@ -1571,6 +1737,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await send_test_alert(q.message)
         elif action == "send_logs":
             await send_logs_digest(q.message)
+        elif action == "heal":
+            await send_system_heal(q.message)
         elif action == "repair_llm":
             await send_repair_llm(q.message)
         elif action == "maint_toggle":
@@ -2001,6 +2169,9 @@ async def _schedule_loop(app: Application):
                                 ]
                             ]),
                         )
+                    except Forbidden:
+                        disabled_n = await asyncio.to_thread(disable_user_schedules, uid)
+                        logger.info("使用者 %s 已封鎖機器人，已自動停用其 %d 組定時排程。", uid, disabled_n)
                     except Exception as exc:
                         logger.warning("推播定時通知給 %s 失敗：%s", uid, exc)
                     await asyncio.sleep(0.05)
@@ -2024,7 +2195,7 @@ async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
-    global _conflict_streak
+    global _conflict_streak, _network_error_streak
     err = context.error
     if isinstance(err, Conflict):
         _conflict_streak += 1
@@ -2035,65 +2206,82 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
         return
 
     _conflict_streak = 0
+
+    if isinstance(err, Forbidden):
+        logger.info("使用者已封鎖機器人或無發送權限：%s", err)
+        return
+
+    if isinstance(err, BadRequest):
+        low = str(err).lower()
+        if any(k in low for k in ("query is too old", "message is not modified", "message to edit not found")):
+            logger.debug("略過可忽略的 Telegram 介面狀態錯誤：%s", err)
+            return
+
+    if isinstance(err, RetryAfter):
+        logger.warning("觸發 Telegram 頻率限制，建議等待 %s 秒後重試", getattr(err, "retry_after", "?"))
+        return
+
+    if isinstance(err, (TimedOut, NetworkError)):
+        _network_error_streak += 1
+        logger.warning("Telegram 網路逾時／連線波動（連續第 %d 次）：%s", _network_error_streak, err)
+        if _network_error_streak >= 5 and _get_webhook_url():
+            _network_error_streak = 0
+            _spawn_bg(_heal_webhook_if_needed(_bot_app, force=True))
+        if isinstance(update, Update) and update.effective_message:
+            try:
+                await update.effective_message.reply_text("網路連線不穩或回應逾時，請稍後再試一次。")
+            except Exception:
+                pass
+        return
+
+    _network_error_streak = 0
     logger.error("處理訊息時發生例外：%s", err, exc_info=err)
+    heal_note = "已攔截例外並回覆使用者重試提示"
+    if isinstance(err, (json.JSONDecodeError, OSError)):
+        storage_res = await asyncio.to_thread(heal_local_storage, get_data_dir())
+        if storage_res.get("repaired"):
+            reset_stats_cache()
+            reset_scheduler_cache()
+            heal_note = f"已觸發本機資料自癒：{storage_res.get('action')}"
     report_issue(
         f"err:{type(err).__name__}",
         f"未預期例外：{type(err).__name__}",
         str(err) or repr(err),
-        "已攔截例外並回覆使用者重試提示",
+        heal_note,
     )
     if isinstance(update, Update) and update.effective_message:
         try:
-            await update.effective_message.reply_text("網路連線不穩或回應逾時，請稍後再試一次。")
+            await update.effective_message.reply_text("系統暫時忙碌或發生異常，已自動觸發診斷，請稍後再試一次。")
         except Exception:
             pass
 
 
-async def _health_monitor_loop():
+async def _health_monitor_loop(app: Application | None = None):
     await asyncio.sleep(120)
-    moenv_fail_streak = 0
     while True:
         try:
-            cache = get_cache_info()
-            if cache["stale"] or cache["age_sec"] is None or cache["age_sec"] > 1800:
-                try:
-                    await asyncio.to_thread(fetch_all, True)
-                    moenv_fail_streak = 0
-                except Exception as exc:
-                    moenv_fail_streak += 1
-                    await asyncio.sleep(3)
-                    try:
-                        clear_cache()
-                        await asyncio.to_thread(fetch_all, True)
-                        moenv_fail_streak = 0
-                    except Exception as exc2:
-                        if moenv_fail_streak >= 2:
-                            report_issue(
-                                "moenv_down",
-                                "環境部 API 連續拉取失敗",
-                                str(exc2 or exc),
-                                "已自動清除快取並重試仍失敗，暫時降級使用舊快取",
-                            )
-            else:
-                moenv_fail_streak = 0
-
-            if is_llm_enabled():
-                res = await asyncio.to_thread(probe_and_repair_llm, False)
-                if not res.get("ok"):
-                    category = "llm_auth" if res.get("auth_error") else "llm_health"
-                    report_issue(
-                        category,
-                        "AI 模型服務巡檢異常",
-                        str(res.get("detail") or "未知錯誤"),
-                        str(res.get("action") or "請檢查 Render 的 LLM_API_KEY 或 Groq 服務狀態"),
-                    )
-                elif res.get("repaired"):
-                    report_issue(
-                        "llm_repaired",
-                        "AI 模型已自動檢測並完成修復",
-                        str(res.get("detail") or ""),
-                        str(res.get("action") or ""),
-                    )
+            report = await _run_system_self_heal(app or _bot_app, force=False)
+            failed_items = [(name, r) for name, r in report["checks"] if not r.get("ok")]
+            repaired_items = [(name, r) for name, r in report["checks"] if r.get("ok") and r.get("repaired")]
+            if failed_items:
+                summary = "；".join(f"{name}: {r.get('detail')}" for name, r in failed_items)
+                actions = "；".join(str(r.get("action") or "") for _, r in failed_items if r.get("action"))
+                cat = "llm_auth" if any(r.get("auth_error") for _, r in failed_items) else "system_health"
+                report_issue(
+                    cat,
+                    f"全系統巡檢發現 {len(failed_items)} 項異常",
+                    summary,
+                    actions or "請使用 /heal 或 /health 查看詳情",
+                )
+            elif repaired_items:
+                summary = "；".join(f"{name}: {r.get('detail')}" for name, r in repaired_items)
+                actions = "；".join(str(r.get("action") or "") for _, r in repaired_items if r.get("action"))
+                report_issue(
+                    "system_repaired",
+                    f"全系統已自動完成 {len(repaired_items)} 項自我修復",
+                    summary,
+                    actions,
+                )
         except asyncio.CancelledError:
             break
         except Exception as exc:
@@ -2127,7 +2315,7 @@ async def post_init(app: Application):
     if _scheduler_task is None or _scheduler_task.done():
         _scheduler_task = asyncio.create_task(_schedule_loop(app))
     if _monitor_task is None or _monitor_task.done():
-        _monitor_task = asyncio.create_task(_health_monitor_loop())
+        _monitor_task = asyncio.create_task(_health_monitor_loop(app))
     if _digest_task is None or _digest_task.done():
         _digest_task = asyncio.create_task(_log_digest_loop())
     await app.bot.set_my_commands([
@@ -2231,6 +2419,7 @@ def _build_application(use_webhook: bool) -> Application:
     app.add_handler(CommandHandler("reset_stats", reset_stats_cmd))
     app.add_handler(CommandHandler("test_alert", test_alert_cmd))
     app.add_handler(CommandHandler("send_logs", send_logs_cmd))
+    app.add_handler(CommandHandler("heal", heal_cmd))
     app.add_handler(CommandHandler("repair_llm", repair_llm_cmd))
     app.add_handler(CommandHandler("restart", restart_cmd))
     app.add_handler(CallbackQueryHandler(handle_callback))

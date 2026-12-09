@@ -23,9 +23,8 @@ tw-aqi-bot/
 ├── scheduler.py      # 每週定時通知排程管理與封鎖用戶自動停用
 ├── storage.py        # 使用者關注縣市與 AI 對話模式狀態持久化
 ├── stats.py          # UTC+8 匿名查詢統計、7 日趨勢與 CSV 報表匯出
-├── analyze.py        # 離線／批次空品統計與圖表輸出工具（CLI）
 ├── test_stats.py     # 完整自動化單元測試（統計、排程、AI 自癒、全系統自癒）
-├── Dockerfile        # Render Docker 容器建置檔（含 fonts-noto-cjk）
+├── Dockerfile        # Render 輕量非 root Docker 建置檔（含 fonts-noto-cjk）
 ├── requirements.txt  # Python 套件相依清單
 └── .env.example      # 環境變數範本
 ```
@@ -42,6 +41,7 @@ tw-aqi-bot/
 | **雲端同步** (`cloud_sync.py`) | GitHub Gist 短暫失敗或逾時 | 保留未送出批次不遺失，重新排入佇列並以指數退避自動重試（最多 3 次），巡檢時主動補送殘留佇列 |
 | **Telegram 連線與推播** (`bot.py` / `scheduler.py`) | Webhook 失效或異常、用戶封鎖機器人、Polling 衝突 | 巡檢驗證 `get_webhook_info()` 異常時自動重新註冊 Webhook；推播遇 `Forbidden` 自動停用該用戶失效排程；忽略過期按鈕 `BadRequest`；Polling 連續衝突達上限時自動結束行程交由容器平台重啟 |
 | **背景工作迴圈** (`bot.py`) | 排程迴圈或日誌匯總協程意外終止 | Watchdog 偵測協程結束時自動重新建立背景任務，無需整機重啟 |
+| **容器記憶體** (`monitor.py` / `bot.py`) | 容器 RSS 接近 Render 512 MB 上限或暫存狀態堆積 | 自動清理逾期暫存狀態並觸發 `gc.collect()` 回收記憶體；若仍逼近臨界值立即通知管理員 |
 
 ## 指令一覽
 
@@ -66,7 +66,7 @@ tw-aqi-bot/
 | 指令 | 說明 |
 | --- | --- |
 | `/admin` | 開啟管理員總控面板（支援單鍵操作） |
-| `/heal` | 執行全系統 6 大模組主動檢測與自我修復 |
+| `/heal` | 執行全系統 7 大模組主動檢測與自我修復 |
 | `/repair_llm` | 單獨執行 AI 大模型主動探測與備援切換 |
 | `/health` | 檢視運行模式、快取、AI 狀態、Gist 佇列與背景引擎狀態 |
 | `/stats`、`/trend`、`/export_stats` | 使用統計儀表板、近 7 日趨勢圖與 CSV 匯出 |

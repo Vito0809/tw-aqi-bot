@@ -14,7 +14,7 @@ env/
 dist/
 build/
 
-# 執行時產生的資料
+# Runtime generated files
 favorites.json
 usage_stats.json
 schedules.json

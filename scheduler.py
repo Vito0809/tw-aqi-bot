@@ -194,3 +194,19 @@ def pop_due_schedules(now: datetime | None = None) -> list[tuple[int, dict]]:
     if changed and snapshot is not None:
         _save_safe(path, snapshot)
     return due
+
+
+def disable_user_schedules(user_id: int) -> int:
+    path = get_schedules_path()
+    uid = str(user_id)
+    disabled = 0
+    with _lock:
+        data = _load_locked(path)
+        for item in data.get(uid, []):
+            if item.get("enabled", True):
+                item["enabled"] = False
+                disabled += 1
+        snapshot = {k: [dict(x) for x in v] for k, v in data.items()} if disabled else None
+    if disabled and snapshot is not None:
+        _save_safe(path, snapshot)
+    return disabled

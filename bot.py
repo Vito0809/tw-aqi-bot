@@ -63,7 +63,16 @@ from chart import (
     make_stats_chart,
     make_trend_chart,
 )
-from ai_chat import ask_llm, clear_history, get_llm_base_url, get_llm_model, is_llm_enabled
+from ai_chat import (
+    ask_llm,
+    clear_history,
+    get_active_llm_model,
+    get_llm_base_url,
+    get_llm_model,
+    get_llm_status,
+    is_llm_enabled,
+    probe_and_repair_llm,
+)
 from cloud_sync import flush_now, is_cloud_sync_enabled, pull_all_from_gist
 from monitor import (
     check_llm_health,
@@ -768,6 +777,7 @@ def admin_panel_inline() -> InlineKeyboardMarkup:
             InlineKeyboardButton("重置統計", callback_data="admin:reset_confirm"),
         ],
         [
+            InlineKeyboardButton("檢測並修復 AI", callback_data="admin:repair_llm"),
             InlineKeyboardButton("重啟機器人", callback_data="admin:restart_confirm"),
         ],
     ])
@@ -788,6 +798,7 @@ async def send_admin_panel(target_msg):
         "• /export_stats — 匯出完整統計報表 CSV 檔\n"
         "• /test_alert — 測試 Telegram 與 Email 告警通道\n"
         "• /send_logs — 立即寄送本期系統日誌匯總信\n"
+        "• /repair_llm — 主動檢測 AI 模型並自動切換健康備援\n"
         "• /broadcast <code>公告內容</code> — 全體用戶推播（含預覽確認）\n"
         "• /maintenance <code>on|off [公告]</code> — 切換維護模式\n"
         "• /reset_stats — 清空全部統計資料（含二次確認）\n"
@@ -861,7 +872,19 @@ async def send_health(target_msg):
     env_admin = f"[已設定] {admin_count} 人" if admin_count else "[未設定]"
     env_data_dir = f"<code>{html.escape(str(data_dir))}</code>"
     gist_txt = "[已啟用] 重啟自動還原" if is_cloud_sync_enabled() else "[未設定]"
-    llm_txt = f"[已啟用] <code>{html.escape(get_llm_model())}</code>" if is_llm_enabled() else "[未設定]"
+    if is_llm_enabled():
+        llm_st = get_llm_status()
+        active_m = str(llm_st["active_model"])
+        primary_m = str(llm_st["primary_model"])
+        cooled = llm_st["cooled_down_models"]
+        if llm_st["failover_active"]:
+            llm_txt = f"[備援運行中] <code>{html.escape(active_m)}</code>（主模型 <code>{html.escape(primary_m)}</code> 冷卻中）"
+        else:
+            llm_txt = f"[已啟用] <code>{html.escape(active_m)}</code>"
+        if cooled:
+            llm_txt += f"｜熔斷中 {len(cooled)} 個"
+    else:
+        llm_txt = "[未設定]"
     sched_cnt = get_total_schedule_count()
     sched_engine = "[運行中]" if (_scheduler_task is not None and not _scheduler_task.done()) else "[未啟動]"
     mon_engine = "[運行中]" if (_monitor_task is not None and not _monitor_task.done()) else "[未啟動]"
@@ -1335,7 +1358,11 @@ def _build_digest_status() -> str:
     cache = get_cache_info()
     uptime = _format_uptime(time.monotonic() - BOT_START_MONOTONIC)
     mode = "Webhook" if _get_webhook_url() else "Polling"
-    llm = get_llm_model() if is_llm_enabled() else "未啟用"
+    if is_llm_enabled():
+        llm_st = get_llm_status()
+        llm = f"{llm_st['active_model']}（備援中）" if llm_st["failover_active"] else str(llm_st["active_model"])
+    else:
+        llm = "未啟用"
     return (
         f"運行模式：{mode}｜持續運行：{uptime}\n"
         f"環境部快取：{cache['station_count']} 站（{'降級快取' if cache['stale'] else '正常'}）\n"
@@ -1362,6 +1389,46 @@ async def send_logs_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _require_admin(update):
         return
     await send_logs_digest(update.message)
+
+
+async def send_repair_llm(target_msg):
+    await target_msg.chat.send_action(ChatAction.TYPING)
+    if not is_llm_enabled():
+        await target_msg.reply_text(
+            "<b>AI 模型檢測與自動修復</b>\n• 狀態：[未啟用] 尚未設定 <code>LLM_API_KEY</code>。",
+            parse_mode=ParseMode.HTML,
+            reply_markup=admin_panel_inline(),
+        )
+        return
+    res = await asyncio.to_thread(probe_and_repair_llm, True)
+    st = get_llm_status()
+    if res.get("repaired"):
+        badge = "[已自動修復]"
+    elif res.get("ok"):
+        badge = "[健康正常]"
+    else:
+        badge = "[檢測異常]"
+    cooled = st["cooled_down_models"]
+    cooled_txt = "、".join(f"{m} ({sec}s)" for m, sec in cooled.items()) if cooled else "無"
+    action_line = f"\n• 自動處理：{html.escape(str(res['action']))}" if res.get("action") else ""
+    text = (
+        "<b>AI 模型主動檢測與自我修復結果</b>\n"
+        "<blockquote>"
+        f"• 檢測結果：{badge}\n"
+        f"• 目前啟用模型：<code>{html.escape(str(st['active_model']))}</code>\n"
+        f"• 設定主模型：<code>{html.escape(str(st['primary_model']))}</code>\n"
+        f"• 熔斷冷卻中：<code>{html.escape(cooled_txt)}</code>\n"
+        f"• 檢測詳情：{html.escape(str(res.get('detail') or '無'))}"
+        f"{action_line}"
+        "</blockquote>"
+    )
+    await target_msg.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=admin_panel_inline())
+
+
+async def repair_llm_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await send_repair_llm(update.message)
 
 
 async def maintenance_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1504,6 +1571,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await send_test_alert(q.message)
         elif action == "send_logs":
             await send_logs_digest(q.message)
+        elif action == "repair_llm":
+            await send_repair_llm(q.message)
         elif action == "maint_toggle":
             _maintenance_enabled = not _maintenance_enabled
             state_txt = "已開啟維護模式（管理員不受限）" if _maintenance_enabled else "已關閉維護模式"
@@ -2009,17 +2078,21 @@ async def _health_monitor_loop():
                 moenv_fail_streak = 0
 
             if is_llm_enabled():
-                ok, detail = await asyncio.to_thread(
-                    check_llm_health,
-                    get_llm_base_url(),
-                    os.getenv("LLM_API_KEY", "").strip(),
-                )
-                if not ok:
+                res = await asyncio.to_thread(probe_and_repair_llm, False)
+                if not res.get("ok"):
+                    category = "llm_auth" if res.get("auth_error") else "llm_health"
                     report_issue(
-                        "llm_health",
+                        category,
                         "AI 模型服務巡檢異常",
-                        detail,
-                        "請檢查 Render 的 LLM_API_KEY 或 Groq 服務狀態",
+                        str(res.get("detail") or "未知錯誤"),
+                        str(res.get("action") or "請檢查 Render 的 LLM_API_KEY 或 Groq 服務狀態"),
+                    )
+                elif res.get("repaired"):
+                    report_issue(
+                        "llm_repaired",
+                        "AI 模型已自動檢測並完成修復",
+                        str(res.get("detail") or ""),
+                        str(res.get("action") or ""),
                     )
         except asyncio.CancelledError:
             break
@@ -2158,6 +2231,7 @@ def _build_application(use_webhook: bool) -> Application:
     app.add_handler(CommandHandler("reset_stats", reset_stats_cmd))
     app.add_handler(CommandHandler("test_alert", test_alert_cmd))
     app.add_handler(CommandHandler("send_logs", send_logs_cmd))
+    app.add_handler(CommandHandler("repair_llm", repair_llm_cmd))
     app.add_handler(CommandHandler("restart", restart_cmd))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.LOCATION, handle_location))

@@ -8,7 +8,7 @@
 - **多維度比較與排行**：提供全臺 22 縣市總覽圖（`/overview`）、紅黑榜 Top 5（`/rank`）、雙城 PK（`/compare`）、指定污染物排行（`/pollutant`）與個人關注縣市清單（`/fav`）。
 - **每週定時推播**：透過 `/notify` 設定指定星期與時間（UTC+8），由背景排程引擎自動推播空品摘要。
 - **開源大模型問答**：支援 `/ask` 單次提問與 `/chat` 連續對話，當問題涉及空氣品質時自動注入對應縣市或測站的即時數據。
-- **全系統自動檢測與自我修復（Self-Healing）**：背景巡檢與執行期錯誤攔截涵蓋環境部 API、AI 模型、本機 JSON 儲存、Gist 雲端同步、Telegram Webhook 與背景工作迴圈。
+- **全系統自動檢測與自我修復（Self-Healing）**：背景巡檢與執行期錯誤攔截涵蓋環境部 API、AI 模型、容器資料檔、Gist 雲端同步、Telegram Webhook 與背景工作迴圈。
 
 ## 系統架構與檔案說明
 
@@ -19,7 +19,7 @@ tw-aqi-bot/
 ├── chart.py          # Matplotlib 執行緒安全繪圖（縣市、雙城、污染物、總覽、趨勢圖）
 ├── ai_chat.py        # AI 問答、模型熔斷冷卻、健康備援鎖定與主動探測修復
 ├── monitor.py        # 告警節流派送（Telegram / Resend / SMTP）、日誌緩衝匯總與模型清單檢測
-├── cloud_sync.py     # GitHub Gist 雙向備份還原、失敗佇列重試與本機 JSON 損毀自癒
+├── cloud_sync.py     # GitHub Gist 雙向備份還原、失敗佇列重試與容器 JSON 損毀自癒
 ├── scheduler.py      # 每週定時通知排程管理與封鎖用戶自動停用
 ├── storage.py        # 使用者關注縣市與 AI 對話模式狀態持久化
 ├── stats.py          # UTC+8 匿名查詢統計、7 日趨勢與 CSV 報表匯出
@@ -38,7 +38,7 @@ tw-aqi-bot/
 | --- | --- | --- |
 | **環境部 API** (`aqi_api.py`) | 逾時、HTTP 5xx、冷啟動期間 API 斷線 | 最多重試 3 次（指數退避）；若仍失敗自動降級使用記憶體快取或 `<DATA_DIR>/aqi_cache_snapshot.json` 磁碟快照（3 小時內有效） |
 | **AI 大模型** (`ai_chat.py` / `monitor.py`) | 429 限流、5xx、逾時、連線中斷、模型下線 | 立即熔斷異常模型（一般錯誤冷卻 10 分鐘、下線／404 冷卻 30 分鐘），切換並鎖定健康備援；主動解析 `/models` 並以 1-token 探測修復，冷卻期滿自動切回主模型；401 金鑰無效立即快速失敗並通知管理員 |
-| **本機資料檔** (`cloud_sync.py`) | `favorites.json`、`usage_stats.json`、`schedules.json` 截斷損毀或格式錯誤 | 自動隔離損毀檔為 `*.corrupt.<timestamp>`，優先從 GitHub Gist 還原健康備份；若未啟用 Gist 則原子重建乾淨 JSON 結構並重置記憶體快取 |
+| **容器資料檔** (`cloud_sync.py`) | `favorites.json`、`usage_stats.json`、`schedules.json` 截斷損毀或格式錯誤 | 自動隔離損毀檔為 `*.corrupt.<timestamp>`，優先從 GitHub Gist 還原健康備份；若未啟用 Gist 則原子重建乾淨 JSON 結構並重置記憶體快取 |
 | **雲端同步** (`cloud_sync.py`) | GitHub Gist 短暫失敗或逾時 | 保留未送出批次不遺失，重新排入佇列並以指數退避自動重試（最多 3 次），巡檢時主動補送殘留佇列 |
 | **Telegram 連線與推播** (`bot.py` / `scheduler.py`) | Webhook 失效或異常、用戶封鎖機器人、Polling 衝突 | 巡檢驗證 `get_webhook_info()` 異常時自動重新註冊 Webhook；推播遇 `Forbidden` 自動停用該用戶失效排程；忽略過期按鈕 `BadRequest`；Polling 連續衝突達上限時自動結束行程交由容器平台重啟 |
 | **背景工作迴圈** (`bot.py`) | 排程迴圈或日誌匯總協程意外終止 | Watchdog 偵測協程結束時自動重新建立背景任務，無需整機重啟 |
@@ -84,7 +84,7 @@ tw-aqi-bot/
 | `MOENV_API_KEY` | 是 | 無 | [環境部開放資料平臺](https://data.moenv.gov.tw/) 免費申請的 API Key（資料集 `aqx_p_432`） |
 | `TELEGRAM_TOKEN` | 是 | 無 | 向 [@BotFather](https://t.me/BotFather) 申請的 Bot Token |
 | `ADMIN_USER_ID` | 否 | 無 | 管理員數字 ID（可逗號分隔或新增 `ADMIN_USER_ID_2` 等） |
-| `DATA_DIR` | 否 | 程式目錄 | 本機資料與磁碟快照存放目錄 |
+| `DATA_DIR` | 否 | 程式目錄 | 容器內資料檔與磁碟快照存放目錄 |
 | `WEBHOOK_URL` | 否 | 自動偵測 | HTTPS 公開網址；於 Render 上會自動讀取 `RENDER_EXTERNAL_URL` 切換 Webhook 模式 |
 | `GIST_ID`、`GIST_TOKEN` | 否 | 無 | GitHub Secret Gist ID 與具備 `gist` 權限的 Token，用於重啟還原與損毀自癒 |
 | `LLM_API_KEY` | 否 | 無 | OpenAI 相容大模型金鑰（預設推薦 [Groq](https://console.groq.com/) 免費層） |
@@ -95,18 +95,9 @@ tw-aqi-bot/
 | `RESEND_API_KEY` / `SMTP_*` | 否 | 無 | 寄信通道，優先使用 Resend API，其次為 SMTP |
 | `LOG_DIGEST_HOURS` | 否 | `6` | 定期日誌匯總間隔小時數（設為 `0` 停用） |
 
-## 快速部署
+## 雲端 24 小時部署（Render Docker + Webhook）
 
-### 本機執行
-
-```bash
-cp .env.example .env
-# 編輯 .env 填入 MOENV_API_KEY 與 TELEGRAM_TOKEN
-pip install -r requirements.txt
-python3 bot.py
-```
-
-### Render 24 小時雲端部署（Docker + Webhook）
+本專案全程於雲端運行（不需本機長期開機），透過 GitHub 連動 Render 自動建置 Docker 容器：
 
 1. 在 [Render](https://render.com/) 建立 **New → Web Service**（Free 方案僅提供 Web Service，不選 Background Worker），連結此 GitHub 倉庫並選擇 **Docker**。
    - Render 新帳號啟用免費方案時會進行約 1 美元的信用卡暫時預授權驗證（不會實際請款，數個工作天後自動解除）：
@@ -121,7 +112,7 @@ python3 bot.py
 python3 -m unittest test_stats.py -v
 ```
 
-測試涵蓋使用統計跨日與 CSV 匯出、每週排程、AI 模型熔斷／備援／主動探測與主模型恢復、環境部 API 磁碟快照降級、本機 JSON 損毀隔離與 Gist 還原、Gist 失敗重排補送，以及封鎖用戶排程自動停用。
+測試涵蓋使用統計跨日與 CSV 匯出、每週排程、AI 模型熔斷／備援／主動探測與主模型恢復、環境部 API 磁碟快照降級、容器 JSON 損毀隔離與 Gist 還原、Gist 失敗重排補送，以及封鎖用戶排程自動停用。
 
 ## 隱私、資料安全與授權
 

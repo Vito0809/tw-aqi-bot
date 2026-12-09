@@ -258,5 +258,189 @@ class TestUsageStats(unittest.TestCase):
             os.environ.pop("GIST_TOKEN", None)
 
 
+
+class LLMAutoRepairTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            import ai_chat
+            import monitor
+        except ImportError as exc:
+            self.skipTest(f"missing test dependency: {exc}")
+
+        self.ai_chat = ai_chat
+        self.monitor = monitor
+        self._old_env = {
+            k: os.environ.get(k)
+            for k in ("LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL", "LLM_FALLBACK_MODELS")
+        }
+        os.environ["LLM_API_KEY"] = "test-api-key"
+        os.environ["LLM_MODEL"] = "openai/gpt-oss-120b"
+        os.environ["LLM_BASE_URL"] = "https://api.groq.com/openai/v1"
+        os.environ.pop("LLM_FALLBACK_MODELS", None)
+        ai_chat.reset_llm_runtime_state()
+
+    def tearDown(self):
+        if hasattr(self, "ai_chat"):
+            self.ai_chat.reset_llm_runtime_state()
+        for k, v in getattr(self, "_old_env", {}).items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    @staticmethod
+    def _mock_resp(status_code: int, payload: dict | None = None, text: str = ""):
+        class _Resp:
+            def __init__(self):
+                self.status_code = status_code
+                self._payload = payload if payload is not None else {}
+                self.text = text
+
+            def json(self):
+                return self._payload
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+        return _Resp()
+
+    def test_list_llm_models_and_health_compat(self):
+        resp = self._mock_resp(
+            200,
+            {"data": [{"id": "openai/gpt-oss-120b"}, {"id": "llama-3.3-70b-versatile"}]},
+        )
+        with patch.object(self.monitor.requests, "get", return_value=resp):
+            ok, detail, models = self.monitor.list_llm_models("https://api.groq.com/openai/v1", "k")
+            ok_compat, detail_compat = self.monitor.check_llm_health("https://api.groq.com/openai/v1", "k")
+        self.assertTrue(ok)
+        self.assertEqual(detail, "OK")
+        self.assertEqual(models, {"openai/gpt-oss-120b", "llama-3.3-70b-versatile"})
+        self.assertTrue(ok_compat)
+        self.assertEqual(detail_compat, "OK")
+
+    def test_429_failover_and_sticky_circuit_breaker(self):
+        called_models: list[str] = []
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            model = json["model"]
+            called_models.append(model)
+            if model == "openai/gpt-oss-120b":
+                return self._mock_resp(429, {"error": {"message": "rate limit reached"}})
+            return self._mock_resp(200, {"choices": [{"message": {"content": "hello from backup"}}]})
+
+        with patch.object(self.ai_chat.requests, "post", side_effect=fake_post), \
+             patch.object(self.ai_chat, "report_issue") as mock_report:
+            reply1 = self.ai_chat.ask_llm(1001, "hi", keep_history=False)
+            reply2 = self.ai_chat.ask_llm(1002, "hi again", keep_history=False)
+
+        self.assertEqual(reply1, "hello from backup")
+        self.assertEqual(reply2, "hello from backup")
+        # Second request skips the cooled-down primary model directly.
+        self.assertEqual(
+            called_models,
+            ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "llama-3.3-70b-versatile"],
+        )
+        self.assertEqual(self.ai_chat.get_active_llm_model(), "llama-3.3-70b-versatile")
+        self.assertTrue(self.ai_chat.get_llm_status()["failover_active"])
+        self.assertTrue(mock_report.called)
+        self.assertEqual(mock_report.call_args.args[0], "llm_failover")
+
+    def test_connection_error_retries_next_candidate(self):
+        called_models: list[str] = []
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            model = json["model"]
+            called_models.append(model)
+            if model == "openai/gpt-oss-120b":
+                raise self.ai_chat.requests.ConnectionError("connection reset by peer")
+            return self._mock_resp(200, {"choices": [{"message": {"content": "recovered reply"}}]})
+
+        with patch.object(self.ai_chat.requests, "post", side_effect=fake_post), \
+             patch.object(self.ai_chat, "report_issue"):
+            reply = self.ai_chat.ask_llm(1003, "test", keep_history=False)
+
+        self.assertEqual(reply, "recovered reply")
+        self.assertEqual(called_models, ["openai/gpt-oss-120b", "llama-3.3-70b-versatile"])
+
+    def test_probe_detects_missing_model_and_auto_repairs(self):
+        catalog = {"llama-3.3-70b-versatile", "llama-3.1-8b-instant"}
+        probed: list[str] = []
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            probed.append(json["model"])
+            return self._mock_resp(200, {"choices": [{"message": {"content": "ok"}}]})
+
+        with patch.object(self.ai_chat, "list_llm_models", return_value=(True, "OK", catalog)), \
+             patch.object(self.ai_chat.requests, "post", side_effect=fake_post):
+            res = self.ai_chat.probe_and_repair_llm(force_probe=False)
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["repaired"])
+        self.assertEqual(res["active_model"], "llama-3.3-70b-versatile")
+        self.assertEqual(self.ai_chat.get_active_llm_model(), "llama-3.3-70b-versatile")
+        self.assertEqual(probed, ["llama-3.3-70b-versatile"])
+
+    def test_probe_auto_restores_primary_after_cooldown_expires(self):
+        # Put the runtime into failover with an already-expired cooldown on primary.
+        self.ai_chat._promote_active_model("llama-3.3-70b-versatile")
+        self.ai_chat._model_cooldown_until["openai/gpt-oss-120b"] = 0.0
+        catalog = {"openai/gpt-oss-120b", "llama-3.3-70b-versatile"}
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            self.assertEqual(json["model"], "openai/gpt-oss-120b")
+            return self._mock_resp(200, {"choices": [{"message": {"content": "ok"}}]})
+
+        with patch.object(self.ai_chat, "list_llm_models", return_value=(True, "OK", catalog)), \
+             patch.object(self.ai_chat.requests, "post", side_effect=fake_post):
+            res = self.ai_chat.probe_and_repair_llm(force_probe=False)
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["repaired"])
+        self.assertTrue(res.get("restored_primary"))
+        self.assertEqual(self.ai_chat.get_active_llm_model(), "openai/gpt-oss-120b")
+        self.assertFalse(self.ai_chat.get_llm_status()["failover_active"])
+
+    def test_auth_401_fails_fast_without_fallback(self):
+        called_models: list[str] = []
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            called_models.append(json["model"])
+            return self._mock_resp(401, {"error": {"message": "invalid api key"}})
+
+        with patch.object(self.ai_chat.requests, "post", side_effect=fake_post), \
+             patch.object(self.ai_chat, "report_issue") as mock_report:
+            reply = self.ai_chat.ask_llm(1004, "test", keep_history=False)
+
+        self.assertIn("401", reply)
+        self.assertEqual(called_models, ["openai/gpt-oss-120b"])
+        self.assertEqual(mock_report.call_args.args[0], "llm_auth")
+
+        with patch.object(
+            self.ai_chat,
+            "list_llm_models",
+            return_value=(False, "HTTP 401（LLM_API_KEY 無效或已失效）", set()),
+        ):
+            res = self.ai_chat.probe_and_repair_llm(force_probe=True)
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["auth_error"])
+
+    def test_all_candidates_down_triggers_llm_down_alert(self):
+        def fake_post(url, headers=None, json=None, timeout=None):
+            return self._mock_resp(503, {"error": {"message": "service unavailable"}})
+
+        with patch.object(self.ai_chat.requests, "post", side_effect=fake_post), \
+             patch.object(self.ai_chat, "report_issue") as mock_report:
+            reply = self.ai_chat.ask_llm(1005, "test", keep_history=False)
+
+        self.assertIn("無法連線到 AI 模型服務", reply)
+        self.assertEqual(mock_report.call_args.args[0], "llm_down")
+
+        with patch.object(self.ai_chat, "list_llm_models", return_value=(False, "HTTP 503", set())), \
+             patch.object(self.ai_chat.requests, "post", side_effect=fake_post):
+            res = self.ai_chat.probe_and_repair_llm(force_probe=True)
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["repaired"])
+
 if __name__ == "__main__":
     unittest.main()

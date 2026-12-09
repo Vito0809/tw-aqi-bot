@@ -635,10 +635,14 @@ class FullStackSelfHealTests(unittest.TestCase):
 
     def test_bot_module_compiles_with_full_self_heal_entrypoint(self):
         bot_file = Path(__file__).with_name("bot.py")
-        source = bot_file.read_text(encoding="utf-8")
-        compile(source, str(bot_file), "exec")
-        self.assertIn("async def _run_system_self_heal(", source)
-        self.assertIn('CommandHandler("heal", heal_cmd)', source)
+        admin_file = Path(__file__).with_name("admin.py")
+        bot_src = bot_file.read_text(encoding="utf-8")
+        admin_src = admin_file.read_text(encoding="utf-8")
+        compile(bot_src, str(bot_file), "exec")
+        compile(admin_src, str(admin_file), "exec")
+        self.assertIn("async def _run_system_self_heal(", admin_src)
+        self.assertIn('CommandHandler("heal", heal_cmd)', admin_src)
+        self.assertIn("register_admin_handlers(app)", bot_src)
 
 
 class HardeningAndMemoryTests(unittest.TestCase):
@@ -707,13 +711,21 @@ class HardeningAndMemoryTests(unittest.TestCase):
 
     def test_bot_hardening_checks_present(self):
         bot_file = Path(__file__).with_name("bot.py")
-        source = bot_file.read_text(encoding="utf-8")
-        compile(source, str(bot_file), "exec")
-        self.assertIn("hmac.compare_digest", source)
-        self.assertNotIn("⭐", source)
-        self.assertIn("asyncio.to_thread(toggle_favorite", source)
-        self.assertIn("except RetryAfter", source)
-        self.assertIn("heal_memory_usage", source)
+        admin_file = Path(__file__).with_name("admin.py")
+        kb_file = Path(__file__).with_name("keyboards.py")
+        bot_src = bot_file.read_text(encoding="utf-8")
+        admin_src = admin_file.read_text(encoding="utf-8")
+        kb_src = kb_file.read_text(encoding="utf-8")
+        compile(bot_src, str(bot_file), "exec")
+        compile(admin_src, str(admin_file), "exec")
+        compile(kb_src, str(kb_file), "exec")
+        self.assertIn("hmac.compare_digest", bot_src)
+        self.assertNotIn("⭐", bot_src)
+        self.assertNotIn("⭐", admin_src)
+        self.assertNotIn("⭐", kb_src)
+        self.assertIn("asyncio.to_thread(toggle_favorite", bot_src)
+        self.assertIn("except RetryAfter", admin_src)
+        self.assertIn("heal_memory_usage", admin_src)
 
 
 class ThresholdAlertTests(unittest.TestCase):
@@ -829,6 +841,29 @@ class ThresholdAlertTests(unittest.TestCase):
         self.assertIn("evaluate_threshold_alerts", source)
         self.assertIn("_check_and_dispatch_threshold_alerts", source)
         self.assertNotIn("⭐", source)
+
+
+
+class ModularArchitectureTests(unittest.TestCase):
+    def test_keyboards_and_admin_have_no_circular_bot_imports(self):
+        kb_src = Path(__file__).with_name("keyboards.py").read_text(encoding="utf-8")
+        admin_src = Path(__file__).with_name("admin.py").read_text(encoding="utf-8")
+        self.assertNotIn("import bot", kb_src)
+        self.assertNotIn("from bot ", kb_src)
+        self.assertNotIn("import admin", kb_src)
+        self.assertNotIn("from admin ", kb_src)
+        self.assertNotIn("import bot", admin_src)
+        self.assertNotIn("from bot ", admin_src)
+        self.assertIn("def main_menu_inline(", kb_src)
+        self.assertIn("def admin_panel_inline(", kb_src)
+        self.assertIn("def configure_admin_runtime(", admin_src)
+        self.assertIn("async def handle_admin_callback(", admin_src)
+
+    def test_dockerfile_copies_modular_files(self):
+        df_src = Path(__file__).with_name("Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("keyboards.py", df_src)
+        self.assertIn("admin.py", df_src)
+        self.assertIn("bot.py", df_src)
 
 
 if __name__ == "__main__":

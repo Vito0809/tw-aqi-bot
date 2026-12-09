@@ -24,6 +24,15 @@ REGIONS = {
 
 logger = logging.getLogger(__name__)
 
+_ORIG_REQ_GET = getattr(requests, "get", None)
+_HTTP_SESSION = requests.Session() if hasattr(requests, "Session") else None
+
+
+def _http_get(*args, **kwargs):
+    if _HTTP_SESSION is not None and getattr(requests, "get", None) is _ORIG_REQ_GET:
+        return _HTTP_SESSION.get(*args, **kwargs)
+    return requests.get(*args, **kwargs)
+
 _CACHE = {"ts": 0.0, "data": [], "stale": False}
 _CACHE_LOCK = threading.Lock()
 CACHE_TTL = 60
@@ -154,7 +163,7 @@ def fetch_all(force: bool = False) -> list[dict]:
         backoff_delays = (0.6, 1.5)
         for attempt in range(3):
             try:
-                resp = requests.get(
+                resp = _http_get(
                     API_URL,
                     params={"api_key": api_key, "format": "JSON", "limit": 1000},
                     timeout=(4, 8),

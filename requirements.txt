@@ -1,5 +1,4 @@
 requests
-pandas
 matplotlib
 python-dotenv
 python-telegram-bot>=21

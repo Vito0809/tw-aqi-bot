@@ -209,7 +209,6 @@ class TestUsageStats(unittest.TestCase):
         self.assertEqual(scheduler.format_days_label([0, 1, 2, 3, 4]), "每週一～五（平日）")
         self.assertEqual(scheduler.format_days_label([0, 2, 4]), "每週一、三、五")
 
-        # 2026-12-07 是星期一
         ok, _, entry = scheduler.add_schedule(901, "臺中市", [0, 2, 4], "07:30")
         self.assertTrue(ok)
         self.assertIsNotNone(entry)
@@ -223,7 +222,6 @@ class TestUsageStats(unittest.TestCase):
         self.assertEqual(due1[0][0], 901)
         self.assertEqual(due1[0][1]["county"], "臺中市")
 
-        # 同一分鐘不重複觸發
         self.assertEqual(scheduler.pop_due_schedules(now=mon_730), [])
 
         toggled = scheduler.toggle_schedule(901, entry["id"])

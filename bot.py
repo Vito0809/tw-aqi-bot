@@ -170,28 +170,28 @@ def _stale_banner() -> str:
 def main_menu_inline() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🏙️ 北部地區", callback_data="region:north"),
-            InlineKeyboardButton("🌤️ 中部地區", callback_data="region:central"),
+            InlineKeyboardButton("北部", callback_data="region:north"),
+            InlineKeyboardButton("中部", callback_data="region:central"),
         ],
         [
-            InlineKeyboardButton("☀️ 南部地區", callback_data="region:south"),
-            InlineKeyboardButton("🌊 東部與離島", callback_data="region:east_island"),
+            InlineKeyboardButton("南部", callback_data="region:south"),
+            InlineKeyboardButton("東部與離島", callback_data="region:east_island"),
         ],
         [
-            InlineKeyboardButton("🗺️ 全臺 22 縣市總覽", callback_data="overview"),
-            InlineKeyboardButton("🏆 全臺紅黑榜", callback_data="rank"),
+            InlineKeyboardButton("全臺總覽", callback_data="overview"),
+            InlineKeyboardButton("紅黑榜", callback_data="rank"),
         ],
         [
-            InlineKeyboardButton("⭐ 我的關注縣市", callback_data="favs"),
-            InlineKeyboardButton("⚔️ 雙城空品 PK", callback_data="pk_pick1"),
+            InlineKeyboardButton("我的關注", callback_data="favs"),
+            InlineKeyboardButton("雙城對比", callback_data="pk_pick1"),
         ],
         [
-            InlineKeyboardButton("🧪 依污染物查詢", callback_data="pol_menu"),
-            InlineKeyboardButton("📖 空品分級小百科", callback_data="guide:aqi"),
+            InlineKeyboardButton("依污染物查詢", callback_data="pol_menu"),
+            InlineKeyboardButton("空品小百科", callback_data="guide:aqi"),
         ],
         [
-            InlineKeyboardButton("⏰ 設定每週定時通知", callback_data="ntf:list"),
-            InlineKeyboardButton("🤖 AI 空品問答", callback_data="ai:open"),
+            InlineKeyboardButton("每週定時通知", callback_data="ntf:list"),
+            InlineKeyboardButton("問答對話", callback_data="ai:open"),
         ],
     ])
 
@@ -199,8 +199,8 @@ def main_menu_inline() -> InlineKeyboardMarkup:
 def ai_chat_inline() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🧹 清除對話記憶", callback_data="ai:clear"),
-            InlineKeyboardButton("🚪 退出 AI 對話", callback_data="ai:exit"),
+            InlineKeyboardButton("清除對話紀錄", callback_data="ai:clear"),
+            InlineKeyboardButton("結束對話", callback_data="ai:exit"),
         ],
     ])
 
@@ -760,6 +760,10 @@ def admin_panel_inline() -> InlineKeyboardMarkup:
             InlineKeyboardButton("📤 匯出統計 CSV", callback_data="admin:export_stats"),
         ],
         [
+            InlineKeyboardButton("🔔 測試告警通道", callback_data="admin:test_alert"),
+            InlineKeyboardButton("📬 寄送日誌匯總", callback_data="admin:send_logs"),
+        ],
+        [
             InlineKeyboardButton(maint_label, callback_data="admin:maint_toggle"),
             InlineKeyboardButton("🧹 重置統計", callback_data="admin:reset_confirm"),
         ],
@@ -778,17 +782,19 @@ async def send_admin_panel(target_msg):
         "• /admin — 開啟此管理員總控面板\n"
         "• /stats — 使用統計儀表板＋熱門縣市 Top 5 圖\n"
         "• /trend — 近 7 日查詢量與活躍人數趨勢圖\n"
-        "• /health — 系統健康、快取與儲存路徑診斷\n"
+        "• /health — 系統健康、快取、巡檢與告警診斷\n"
         "• /refresh_cache — 強制清空並刷新環境部 API 快取\n"
         "• /ping_api — 實測環境部 API 延遲與可用性\n"
         "• /export_stats — 匯出完整統計報表 CSV 檔\n"
+        "• /test_alert — 測試 Telegram 與 Email 告警通道\n"
+        "• /send_logs — 立即寄送本期系統日誌匯總信\n"
         "• /broadcast <code>公告內容</code> — 全體用戶推播（含預覽確認）\n"
         "• /maintenance <code>on|off [公告]</code> — 切換維護模式\n"
         "• /reset_stats — 清空全部統計資料（含二次確認）\n"
-        "• /restart — 從 Telegram 直接遠端重啟機器人（含確認）\n"
+        "• /restart — 從 Telegram 遠端重啟機器人（含確認）\n"
         "• /myid — 查詢 Telegram user_id"
         "</blockquote>"
-        "👇 也可直接點下方按鈕快速執行："
+        "直接點下方按鈕可快速執行："
     )
     await target_msg.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=admin_panel_inline())
 
@@ -987,40 +993,33 @@ async def send_restart_confirm(target_msg):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     welcome = (
-        "🌏 <b>臺灣空品專業監測儀表板</b>\n"
-        "<blockquote>"
-        "• <b>深色 3 合 1 儀表板圖表</b>：AQI 分級＋PM2.5＋區域多污染物\n"
-        "• <b>依污染物專項查詢</b>：自由切換 PM2.5 / PM10 / O₃ / NO₂ / SO₂ / CO\n"
-        "• <b>生活情境 5 星評分</b>：慢跑運動／陽台曬衣／過敏友善／開窗通風\n"
-        "• <b>GPS 定位最近 3 站</b>：地球球面距離精準找站\n"
-        "• <b>雙城 PK 對比</b>：按鈕挑選縣市或輸入 <code>台北 vs 台中</code>\n"
-        "• <b>全臺 22 縣市總覽 & 紅黑榜</b>＋<b>個人關注清單</b>"
-        "</blockquote>"
-        "🔒 <i>重視您的隱私：GPS 座標僅即時算距離不留存，不紀錄姓名、帳號與對話內容（詳見 /privacy）</i>\n"
-        "👇 點下方區域選單，或直接傳送定位／輸入縣市名稱："
+        "<b>臺灣即時空氣品質查詢</b>\n"
+        "直接輸入縣市或測站名稱（如 <code>台中</code>、<code>埔里</code>），"
+        "或傳送定位找附近測站，也能從下方選單操作。\n\n"
+        "<i>不紀錄姓名、帳號與對話內容，定位僅即時計算距離（詳見 /privacy）。</i>"
     )
     await update.message.reply_text(welcome, parse_mode=ParseMode.HTML, reply_markup=quick_reply_keyboard())
-    await update.message.reply_text("🎛️ <b>快速導覽選單</b>", parse_mode=ParseMode.HTML, reply_markup=main_menu_inline())
+    await update.message.reply_text("請選擇功能或區域：", reply_markup=main_menu_inline())
 
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
-        "📖 <b>指令與進階玩法</b>\n"
+        "<b>可用指令與查詢方式</b>\n"
         "<blockquote>"
-        "• 直接輸入縣市或測站：<code>台北</code>、<code>臺中</code>、<code>士林</code>\n"
-        "• 雙城 PK：<code>台北 vs 高雄</code> 或 <code>/compare</code>\n"
-        "• /pollutant — 選取指定污染物查詢（PM2.5 / PM10 / O₃ / NO₂ / SO₂ / CO）\n"
-        "• /overview — 全臺 22 縣市平均 AQI 總覽長條圖\n"
-        "• /rank — 全臺空氣最佳／最差 Top 5 紅黑榜\n"
-        "• /fav — 查看我的關注縣市總覽\n"
-        "• /notify — 設定每週固定時間自動推播空品通知\n"
-        "• /ask 問題 — 向開源 AI 大模型提問（結合即時空品數據）\n"
-        "• /chat — 開啟或退出 AI 連續對話模式\n"
-        "• /guide — 空品分級標準、6 大污染物與防護小百科\n"
-        "• /privacy — 查看隱私權與資料安全說明\n"
-        "• 傳送 GPS 定位 — 自動找離你最近的 3 座官方測站"
+        "• 輸入縣市或測站：<code>台北</code>、<code>臺中</code>、<code>埔里</code>\n"
+        "• 雙城對比：<code>台北 vs 高雄</code> 或 /compare\n"
+        "• /pollutant — 依單一污染物查詢（PM2.5、PM10、O3、NO2、SO2、CO）\n"
+        "• /overview — 全臺 22 縣市平均 AQI 總覽\n"
+        "• /rank — 全臺最佳／最差 Top 5 紅黑榜\n"
+        "• /fav — 我的關注縣市\n"
+        "• /notify — 設定每週定時推播通知\n"
+        "• /ask 問題 — 單次問答\n"
+        "• /chat — 開啟或關閉連續對話模式\n"
+        "• /guide — 空品分級標準與污染物說明\n"
+        "• /privacy — 隱私與資料說明\n"
+        "• 傳送定位 — 查詢距離最近的 3 座測站"
         "</blockquote>"
-        "ℹ️ 資料來源：環境部環境資料開放平臺 <code>aqx_p_432</code>（全臺 84 座國家級測站，每小時更新）。"
+        "資料來源：環境部開放資料 <code>aqx_p_432</code>（每小時更新）。"
     )
     await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=main_menu_inline())
 
@@ -1055,19 +1054,19 @@ async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     parts = raw_text.split(None, 1)
     if len(parts) < 2 or not parts[1].strip():
         await update.message.reply_text(
-            "🤖 <b>AI 空品問答（開源大模型）</b>\n"
+            "<b>問答對話</b>\n"
             "• 單次提問：<code>/ask 今天台中適合戶外慢跑嗎？</code>\n"
-            "• 連續對話：輸入 /chat 或點下方按鈕進入對話模式",
+            "• 連續對話：輸入 /chat 或點下方按鈕開啟",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("💬 進入 AI 連續對話模式", callback_data="ai:open")],
-                [InlineKeyboardButton("🏠 主選單", callback_data="menu")],
+                [InlineKeyboardButton("進入連續對話", callback_data="ai:open")],
+                [InlineKeyboardButton("回主選單", callback_data="menu")],
             ]),
         )
         return
     question = parts[1].strip()
     markup = ai_chat_inline() if user_id in _ai_chat_users else InlineKeyboardMarkup(
-        [[InlineKeyboardButton("💬 進入 AI 連續對話模式", callback_data="ai:open")]]
+        [[InlineKeyboardButton("進入連續對話", callback_data="ai:open")]]
     )
     await _reply_ai(update.message, user_id, question, markup)
 
@@ -1102,18 +1101,18 @@ def _format_ai_html(raw: str) -> str:
 
 
 async def _reply_ai(message, user_id: int, question: str, markup: InlineKeyboardMarkup):
-    placeholder = await message.reply_text("🤖 思考中…")
+    placeholder = await message.reply_text("思考中…")
     try:
         reply = await asyncio.to_thread(ask_llm, user_id, question, True)
     except Exception as exc:
         logger.error("AI 回覆例外：%s", exc, exc_info=exc)
-        reply = f"⚠️ AI 處理時發生錯誤（{type(exc).__name__}），請稍後再試。"
+        reply = f"處理時發生錯誤（{type(exc).__name__}），請稍後再試。"
     _track_query(user_id)
-    final_html = f"🤖 <b>AI 回覆</b>\n{_format_ai_html(reply)}"
+    final_html = _format_ai_html(reply)
     try:
         await placeholder.edit_text(final_html, parse_mode=ParseMode.HTML, reply_markup=markup)
     except Exception:
-        fallback = f"🤖 AI 回覆\n{reply[:3500]}"
+        fallback = reply[:3500]
         try:
             await placeholder.edit_text(fallback, reply_markup=markup)
         except Exception:
@@ -1128,19 +1127,17 @@ async def chat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _ai_chat_users.discard(user_id)
         set_ai_chat_mode(user_id, False)
         await update.message.reply_text(
-            "🚪 已退出 AI 連續對話模式，現在直接輸入縣市名稱即可查詢即時空品。",
+            "已結束連續對話，現在直接輸入縣市或測站名稱即可查詢空品。",
             reply_markup=main_menu_inline(),
         )
         return
     if not is_llm_enabled():
-        await update.message.reply_text("⚠️ 目前尚未設定開源大模型金鑰（LLM_API_KEY），暫時無法啟用 AI 對話。")
+        await update.message.reply_text("目前尚未設定模型金鑰，暫時無法使用對話功能。")
         return
     _ai_chat_users.add(user_id)
     set_ai_chat_mode(user_id, True)
     await update.message.reply_text(
-        f"🤖 <b>已進入 AI 連續對話模式</b>（模型：<code>{html.escape(get_llm_model())}</code>）\n"
-        "直接打字就能提問（會自動參考即時環境部空品數據），隨時可點下方按鈕退出：",
-        parse_mode=ParseMode.HTML,
+        "已進入連續對話模式，直接打字即可提問（隨時可點下方按鈕結束）：",
         reply_markup=ai_chat_inline(),
     )
 
@@ -1307,26 +1304,31 @@ async def restart_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_restart_confirm(update.message)
 
 
-async def test_alert_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _require_admin(update):
-        return
-    await update.message.chat.send_action(ChatAction.TYPING)
+async def send_test_alert(target_msg):
+    await target_msg.chat.send_action(ChatAction.TYPING)
     res = await asyncio.to_thread(
         report_issue,
         "test",
         "管理員手動告警測試",
-        "這是一則由 /test_alert 觸發的測試訊息，代表監控與告警通道運作正常。",
+        "這是一則手動觸發的測試訊息，代表監控與告警通道運作正常。",
         "無需處理",
         True,
     )
     tg_ok, tg_msg = res["telegram"]
     em_ok, em_msg = res["email"]
-    await update.message.reply_text(
+    await target_msg.reply_text(
         "🧪 <b>告警通道測試結果</b>\n"
         f"• Telegram 管理員私訊：{'✅' if tg_ok else '❌'} {html.escape(tg_msg)}\n"
         f"• Email 告警（{html.escape(get_email_backend())}）：{'✅' if em_ok else '⚪'} {html.escape(em_msg)}",
         parse_mode=ParseMode.HTML,
+        reply_markup=admin_panel_inline(),
     )
+
+
+async def test_alert_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await send_test_alert(update.message)
 
 
 def _build_digest_status() -> str:
@@ -1341,20 +1343,25 @@ def _build_digest_status() -> str:
     )
 
 
-async def send_logs_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _require_admin(update):
-        return
-    await update.message.chat.send_action(ChatAction.TYPING)
+async def send_logs_digest(target_msg):
+    await target_msg.chat.send_action(ChatAction.TYPING)
     ok, detail, counts = await asyncio.to_thread(send_log_digest, _build_digest_status())
     hours = get_digest_interval_hours()
     sched_hint = f"每 {hours:g} 小時自動寄送" if hours > 0 else "已停用定時寄送"
-    await update.message.reply_text(
+    await target_msg.reply_text(
         "📬 <b>日誌匯總寄送結果</b>\n"
         f"• 狀態：{'✅' if ok else '❌'} {html.escape(detail)}\n"
         f"• 本期日誌：ERROR {counts['error']} ｜ WARNING {counts['warning']} ｜ INFO {counts['info']}\n"
         f"• 排程設定：{sched_hint}",
         parse_mode=ParseMode.HTML,
+        reply_markup=admin_panel_inline(),
     )
+
+
+async def send_logs_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
+    await send_logs_digest(update.message)
 
 
 async def maintenance_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1493,6 +1500,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await send_ping_api(q.message)
         elif action == "export_stats":
             await send_export_stats(q.message)
+        elif action == "test_alert":
+            await send_test_alert(q.message)
+        elif action == "send_logs":
+            await send_logs_digest(q.message)
         elif action == "maint_toggle":
             _maintenance_enabled = not _maintenance_enabled
             state_txt = "🔴 已開啟維護模式（管理員不受限）" if _maintenance_enabled else "🟢 已關閉維護模式"
@@ -1561,7 +1572,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
 
     if data == "menu":
-        await q.message.reply_text("🎛️ <b>快速導覽選單</b>", parse_mode=ParseMode.HTML, reply_markup=main_menu_inline())
+        await q.message.reply_text("請選擇功能或區域：", reply_markup=main_menu_inline())
     elif data == "rank":
         await send_rank(q.message, user_id)
     elif data == "overview":
@@ -1575,23 +1586,21 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         act = data.split(":", 1)[1]
         if act == "open":
             if not is_llm_enabled():
-                await q.message.reply_text("⚠️ 目前尚未設定開源大模型金鑰（LLM_API_KEY），暫時無法啟用 AI 對話。")
+                await q.message.reply_text("目前尚未設定模型金鑰，暫時無法使用對話功能。")
                 return
             _ai_chat_users.add(user_id)
             set_ai_chat_mode(user_id, True)
             await q.message.reply_text(
-                f"🤖 <b>已進入 AI 連續對話模式</b>（模型：<code>{html.escape(get_llm_model())}</code>）\n"
-                "直接打字就能提問（會自動參考即時環境部空品數據），隨時可點下方按鈕退出：",
-                parse_mode=ParseMode.HTML,
+                "已進入連續對話模式，直接打字即可提問（隨時可點下方按鈕結束）：",
                 reply_markup=ai_chat_inline(),
             )
         elif act == "clear":
             clear_history(user_id)
-            await q.message.reply_text("🧹 已清除你的 AI 對話記憶（不影響其他功能）。", reply_markup=ai_chat_inline())
+            await q.message.reply_text("已清除這次的對話紀錄。", reply_markup=ai_chat_inline())
         elif act == "exit":
             _ai_chat_users.discard(user_id)
             set_ai_chat_mode(user_id, False)
-            await q.message.reply_text("🚪 已退出 AI 連續對話模式，回到正常空品查詢。", reply_markup=main_menu_inline())
+            await q.message.reply_text("已結束連續對話，回到空品查詢。", reply_markup=main_menu_inline())
     elif data.startswith("ntf:"):
         parts = data.split(":", 2)
         act = parts[1]

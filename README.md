@@ -14,7 +14,7 @@
 - 支援自訂每週固定星期與時間的自動空品推播通知（`/notify`）
 - 內建開源大模型 AI 問答與連續對話功能（`/ask`、`/chat`，結合即時環境部空品數據）
 - 內建空品分級標準、6 大污染物與防護建議小百科（`/guide`）
-- 管理員統計與維護工具（`/admin`、`/stats`、`/trend`、`/export_stats`、`/restart` 等，需設定 `ADMIN_USER_ID`）
+- 管理員統計、自動巡檢與維護工具（`/admin`、`/stats`、`/trend`、`/export_stats`、`/test_alert`、`/send_logs`、`/restart` 等，支援異常告警與每 6 小時 Email 日誌匯總，需設定 `ADMIN_USER_ID`）
 
 ## 系統架構
 

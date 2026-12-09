@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -441,6 +442,202 @@ class LLMAutoRepairTests(unittest.TestCase):
             res = self.ai_chat.probe_and_repair_llm(force_probe=True)
         self.assertFalse(res["ok"])
         self.assertFalse(res["repaired"])
+
+
+class FullStackSelfHealTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            import aqi_api
+            import cloud_sync
+            import scheduler
+        except ImportError as exc:
+            self.skipTest(f"missing test dependency: {exc}")
+
+        self.aqi_api = aqi_api
+        self.cloud_sync = cloud_sync
+        self.scheduler = scheduler
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_env = {
+            k: os.environ.get(k)
+            for k in ("DATA_DIR", "MOENV_API_KEY", "GIST_ID", "GIST_TOKEN")
+        }
+        os.environ["DATA_DIR"] = self._tmp.name
+        os.environ["MOENV_API_KEY"] = "test-moenv-key"
+        os.environ.pop("GIST_ID", None)
+        os.environ.pop("GIST_TOKEN", None)
+        aqi_api.clear_cache()
+        cloud_sync.reset_sync_runtime_state()
+        scheduler.reset_cache()
+
+    def tearDown(self):
+        if hasattr(self, "aqi_api"):
+            self.aqi_api.clear_cache()
+        if hasattr(self, "cloud_sync"):
+            self.cloud_sync.reset_sync_runtime_state()
+        if hasattr(self, "scheduler"):
+            self.scheduler.reset_cache()
+        for k, v in getattr(self, "_old_env", {}).items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        if hasattr(self, "_tmp"):
+            self._tmp.cleanup()
+
+    def test_moenv_disk_snapshot_recovery_on_cold_start_outage(self):
+        class _OkResp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "records": [
+                        {
+                            "sitename": "中山",
+                            "county": "臺北市",
+                            "aqi": "42",
+                            "pm2.5": "11",
+                            "status": "良好",
+                            "publishtime": "2026-12-09 10:00",
+                        }
+                    ]
+                }
+
+        with patch.object(self.aqi_api.requests, "get", return_value=_OkResp()):
+            live = self.aqi_api.fetch_all(force=True)
+        self.assertEqual(len(live), 1)
+        self.assertTrue((Path(self._tmp.name) / "aqi_cache_snapshot.json").exists())
+
+        # Simulate container restart (empty in-memory cache) during MOENV outage.
+        self.aqi_api.clear_cache()
+        with patch.object(
+            self.aqi_api.requests,
+            "get",
+            side_effect=self.aqi_api.requests.ConnectionError("moenv unreachable"),
+        ), patch.object(self.aqi_api.time, "sleep", return_value=None):
+            res = self.aqi_api.heal_moenv_api(force=True)
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["repaired"])
+        self.assertTrue(self.aqi_api.is_using_stale_cache())
+        self.assertEqual(self.aqi_api.get_cache_info()["station_count"], 1)
+
+    def test_moenv_heal_retries_after_transient_error(self):
+        attempts = {"count": 0}
+
+        class _OkResp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "records": [
+                        {"sitename": "板橋", "county": "新北市", "aqi": "55", "pm2.5": "16", "status": "普通"}
+                    ]
+                }
+
+        def flaky_get(*args, **kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise self.aqi_api.requests.Timeout("transient timeout")
+            return _OkResp()
+
+        with patch.object(self.aqi_api.requests, "get", side_effect=flaky_get), \
+             patch.object(self.aqi_api.time, "sleep", return_value=None):
+            res = self.aqi_api.heal_moenv_api(force=True)
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(attempts["count"], 2)
+        self.assertFalse(self.aqi_api.is_using_stale_cache())
+
+    def test_storage_heal_quarantines_corrupt_json_and_restores_from_gist(self):
+        data_dir = Path(self._tmp.name)
+        (data_dir / "favorites.json").write_text("{corrupt json", encoding="utf-8")
+        (data_dir / "schedules.json").write_text('["not-a-dict"]', encoding="utf-8")
+        os.environ["GIST_ID"] = "gist-123"
+        os.environ["GIST_TOKEN"] = "token-abc"
+
+        class _GistResp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "files": {
+                        "favorites.json": {"content": '{"101": ["臺北市"]}'},
+                        "schedules.json": {"content": '{"101": []}'},
+                    }
+                }
+
+        with patch.object(self.cloud_sync.requests, "get", return_value=_GistResp()):
+            res = self.cloud_sync.heal_local_storage(data_dir)
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["repaired"])
+        self.assertEqual(json.loads((data_dir / "favorites.json").read_text(encoding="utf-8")), {"101": ["臺北市"]})
+        self.assertEqual(json.loads((data_dir / "schedules.json").read_text(encoding="utf-8")), {"101": []})
+        corrupt_backups = list(data_dir.glob("*.corrupt.*"))
+        self.assertEqual(len(corrupt_backups), 2)
+
+    def test_storage_heal_reinitializes_corrupt_json_without_gist(self):
+        data_dir = Path(self._tmp.name)
+        (data_dir / "usage_stats.json").write_text("{{{truncated", encoding="utf-8")
+        (data_dir / "favorites.json").write_text("[]", encoding="utf-8")
+
+        res = self.cloud_sync.heal_local_storage(data_dir)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["repaired"])
+        self.assertEqual(json.loads((data_dir / "usage_stats.json").read_text(encoding="utf-8")), {})
+        self.assertEqual(json.loads((data_dir / "favorites.json").read_text(encoding="utf-8")), {})
+
+    def test_cloud_sync_requeues_failed_batch_and_heals(self):
+        os.environ["GIST_ID"] = "gist-123"
+        os.environ["GIST_TOKEN"] = "token-abc"
+        data_dir = Path(self._tmp.name)
+
+        self.cloud_sync.push_file_async("favorites.json", '{"1": ["臺中市"]}', delay=60.0)
+        with patch.object(
+            self.cloud_sync.requests,
+            "patch",
+            side_effect=self.cloud_sync.requests.ConnectionError("github 503"),
+        ):
+            ok = self.cloud_sync.flush_now()
+
+        self.assertFalse(ok)
+        st = self.cloud_sync.get_sync_status()
+        self.assertEqual(st["pending_count"], 1)
+        self.assertEqual(st["consecutive_failures"], 1)
+
+        class _PatchOk:
+            def raise_for_status(self):
+                return None
+
+        with patch.object(self.cloud_sync.requests, "patch", return_value=_PatchOk()):
+            heal_res = self.cloud_sync.heal_cloud_sync(data_dir)
+
+        self.assertTrue(heal_res["ok"])
+        self.assertTrue(heal_res["repaired"])
+        self.assertEqual(self.cloud_sync.get_sync_status()["pending_count"], 0)
+        self.assertEqual(self.cloud_sync.get_sync_status()["consecutive_failures"], 0)
+
+    def test_scheduler_disables_unreachable_user_schedules(self):
+        ok1, _, _ = self.scheduler.add_schedule(999, "臺北市", [0, 1, 2], "08:00")
+        ok2, _, _ = self.scheduler.add_schedule(999, "高雄市", [0, 1, 2], "18:00")
+        self.assertTrue(ok1 and ok2)
+        self.assertEqual(self.scheduler.get_total_schedule_count(), 2)
+
+        disabled = self.scheduler.disable_user_schedules(999)
+        self.assertEqual(disabled, 2)
+        self.assertEqual(self.scheduler.get_total_schedule_count(), 0)
+        mon_800 = datetime(2026, 12, 7, 8, 0, tzinfo=stats.TW_TZ)
+        self.assertEqual(self.scheduler.pop_due_schedules(now=mon_800), [])
+
+    def test_bot_module_compiles_with_full_self_heal_entrypoint(self):
+        bot_file = Path(__file__).with_name("bot.py")
+        source = bot_file.read_text(encoding="utf-8")
+        compile(source, str(bot_file), "exec")
+        self.assertIn("async def _run_system_self_heal(", source)
+        self.assertIn('CommandHandler("heal", heal_cmd)', source)
 
 if __name__ == "__main__":
     unittest.main()

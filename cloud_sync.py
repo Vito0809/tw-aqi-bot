@@ -27,7 +27,7 @@ def _http_patch(*args, **kwargs):
     return requests.patch(*args, **kwargs)
 
 TW_TZ = timezone(timedelta(hours=8))
-MANAGED_FILES = ("favorites.json", "usage_stats.json", "schedules.json")
+MANAGED_FILES = ("favorites.json", "usage_stats.json", "schedules.json", "alerts.json")
 GIST_API = "https://api.github.com/gists/{gist_id}"
 MAX_AUTO_RETRIES = 3
 

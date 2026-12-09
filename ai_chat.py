@@ -126,7 +126,7 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
         prev = _last_call.get(user_id, 0.0)
         if now - prev < COOLDOWN_SEC:
             wait = round(COOLDOWN_SEC - (now - prev), 1)
-            return f"⏳ 請稍候 {wait} 秒再提問。"
+            return f"請稍候 {wait} 秒再提問。"
         _last_call[user_id] = now
         if len(_histories) > MAX_USERS_IN_MEM:
             _histories.clear()
@@ -182,7 +182,7 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
             resp = requests.post(url, headers=headers, json=payload, timeout=(4, 15))
             if resp.status_code == 401:
                 report_issue("llm_auth", "AI 模型金鑰驗證失敗", f"HTTP 401（模型：{candidate_model}）", "請檢查並更新 Render 的 LLM_API_KEY")
-                return "⚠️ AI 模型金鑰無效（HTTP 401），請檢查 Render 的 LLM_API_KEY 是否正確且無多餘空白。"
+                return "AI 模型金鑰無效（HTTP 401），請檢查 Render 的 LLM_API_KEY 是否正確且無多餘空白。"
             if resp.status_code in (400, 404, 429, 500, 502, 503, 504):
                 err_msg = ""
                 try:
@@ -212,7 +212,7 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
     if not reply:
         detail_hint = f"（{last_detail[:120]}）" if last_detail else ""
         report_issue("llm_down", "AI 模型全部備援呼叫失敗", last_detail or "未知錯誤", f"已自動嘗試 {len(candidates)} 個備援模型")
-        return f"⚠️ 無法連線到 AI 模型服務{detail_hint}，請稍後再試或檢查 Render 的 LLM_API_KEY。"
+        return f"無法連線到 AI 模型服務{detail_hint}，請稍後再試或檢查 Render 的 LLM_API_KEY。"
 
     if keep_history:
         with _lock:

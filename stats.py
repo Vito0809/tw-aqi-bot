@@ -200,28 +200,27 @@ def get_stats_summary(now: datetime | None = None, top_n: int = 5) -> dict:
 
 
 def format_stats_html(summary: dict) -> str:
-    medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"]
     top_counties = summary.get("top_counties") or []
     if top_counties:
         top_lines = "\n".join(
-            f"{medals[i] if i < len(medals) else f'{i + 1}.'} <b>{county}</b>：{count:,} 次"
+            f"{i + 1}. <b>{county}</b>：{count:,} 次"
             for i, (county, count) in enumerate(top_counties)
         )
     else:
         top_lines = "<i>尚無縣市查詢紀錄</i>"
 
     return (
-        f"📊 <b>管理員使用統計儀表板</b>\n"
-        f"🕒 統計日期（UTC+8）：<code>{summary['date_tw']}</code>\n"
+        f"<b>管理員使用統計儀表板</b>\n"
+        f"統計日期（UTC+8）：<code>{summary['date_tw']}</code>\n"
         f"<blockquote>"
-        f"👥 累積不重複人數：<b>{summary['total_users']:,}</b> 人\n"
-        f"🟢 今日活躍人數：<b>{summary['today_users']:,}</b> 人\n"
-        f"🔎 累積總查詢次數：<b>{summary['total_queries']:,}</b> 次\n"
-        f"⚡ 今日查詢次數：<b>{summary['today_queries']:,}</b> 次"
+        f"累積不重複人數：<b>{summary['total_users']:,}</b> 人\n"
+        f"今日活躍人數：<b>{summary['today_users']:,}</b> 人\n"
+        f"累積總查詢次數：<b>{summary['total_queries']:,}</b> 次\n"
+        f"今日查詢次數：<b>{summary['today_queries']:,}</b> 次"
         f"</blockquote>\n"
-        f"🏆 <b>最常被查詢縣市 Top 5</b>\n"
+        f"<b>最常被查詢縣市 Top 5</b>\n"
         f"<blockquote>{top_lines}</blockquote>\n"
-        f"🔒 <i>僅紀錄匿名 user_id 與查詢行為，不存個資與對話內容</i>"
+        f"<i>僅紀錄匿名 user_id 與查詢行為，不存個資與對話內容</i>"
     )
 
 

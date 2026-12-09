@@ -146,7 +146,7 @@ def _dispatch(title: str, detail: str, action: str) -> dict[str, tuple[bool, str
     ts = _now_tw()
     action_line = f"\n自動處理：{action}" if action else ""
     html_text = (
-        f"🚨 <b>系統監控告警</b>\n"
+        f"<b>[系統監控告警]</b>\n"
         f"• 項目：<b>{html.escape(title)}</b>\n"
         f"• 時間（UTC+8）：<code>{ts}</code>\n"
         f"• 詳情：<code>{html.escape(detail[:600])}</code>"

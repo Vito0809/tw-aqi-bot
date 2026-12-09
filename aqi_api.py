@@ -170,18 +170,18 @@ def find_nearest_stations(lat: float, lon: float, top_n: int = 3):
 
 def aqi_level_info(aqi):
     if aqi is None:
-        return "⚪", "無資料", "⬜⬜⬜⬜⬜"
+        return "⚪", "無資料", "□□□□□"
     if aqi <= 50:
-        return "🟢", "良好", "🟩⬜⬜⬜⬜"
+        return "🟢", "良好", "■□□□□"
     if aqi <= 100:
-        return "🟡", "普通", "🟩🟨⬜⬜⬜"
+        return "🟡", "普通", "■■□□□"
     if aqi <= 150:
-        return "🟠", "對敏感族群不健康", "🟩🟨🟧⬜⬜"
+        return "🟠", "對敏感族群不健康", "■■■□□"
     if aqi <= 200:
-        return "🔴", "對所有族群不健康", "🟩🟨🟧🟥⬜"
+        return "🔴", "對所有族群不健康", "■■■■□"
     if aqi <= 300:
-        return "🟣", "非常不健康", "🟩🟨🟧🟥🟪"
-    return "🟤", "危害", "🟥🟥🟥🟥🟥"
+        return "🟣", "非常不健康", "■■■■■"
+    return "🟤", "危害", "■■■■■"
 
 
 def wind_compass(deg) -> str:
@@ -223,7 +223,7 @@ def pollutant_insight(sites: list[dict]) -> str:
 
 def _stars(score: int) -> str:
     score = max(1, min(5, score))
-    return "★" * score + "☆" * (5 - score)
+    return f"{score}/5"
 
 
 def scenario_ratings(sites: list[dict]) -> dict:
@@ -263,15 +263,15 @@ def format_scenario_html(sites: list[dict]) -> str:
     pubtime = html.escape(sites[0]["publishtime"])
     r = scenario_ratings(sites)
     return "\n".join([
-        f"🧭 <b>{county}｜生活情境決策指數</b>",
-        f"🕒 <code>{pubtime}</code>",
+        f"<b>{county}｜生活情境指數</b>",
+        f"更新時間：<code>{pubtime}</code>",
         "<blockquote>"
-        f"🏃 <b>戶外運動</b>　<code>{r['run'][1]}</code>\n　{r['run'][2]}\n\n"
-        f"🧺 <b>陽台曬衣</b>　<code>{r['dry'][1]}</code>\n　{r['dry'][2]}\n\n"
-        f"😷 <b>過敏友善</b>　<code>{r['allergy'][1]}</code>\n　{r['allergy'][2]}\n\n"
-        f"🪟 <b>開窗通風</b>　<code>{r['vent'][1]}</code>\n　{r['vent'][2]}"
+        f"<b>戶外運動</b>　<code>{r['run'][1]}</code>\n　{r['run'][2]}\n\n"
+        f"<b>陽台曬衣</b>　<code>{r['dry'][1]}</code>\n　{r['dry'][2]}\n\n"
+        f"<b>過敏友善</b>　<code>{r['allergy'][1]}</code>\n　{r['allergy'][2]}\n\n"
+        f"<b>開窗通風</b>　<code>{r['vent'][1]}</code>\n　{r['vent'][2]}"
         "</blockquote>",
-        f"💨 <b>氣象擴散</b>：{dispersion_comment(sites)}",
+        f"<b>氣象擴散</b>：{dispersion_comment(sites)}",
     ])
 
 
@@ -292,8 +292,8 @@ def format_county_html(sites: list[dict], all_sites: list[dict]) -> str:
         diff_str = f"（較全臺均值 {'+' if diff > 0 else ''}{diff}）"
 
     lines = [
-        f"📍 <b>{county}</b>｜即時空品監測（{len(ordered)} 站）",
-        f"🕒 <code>{pubtime}</code>",
+        f"<b>{county}｜即時空品監測（{len(ordered)} 站）</b>",
+        f"更新時間：<code>{pubtime}</code>",
         f"{dot} <b>{level}</b> {bar}　均 AQI <b>{avg_c if avg_c is not None else '—'}</b>{diff_str}",
         "",
     ]
@@ -312,9 +312,9 @@ def format_county_html(sites: list[dict], all_sites: list[dict]) -> str:
     lines += [
         "",
         "<blockquote>"
-        f"💨 <b>擴散</b>：{dispersion_comment(ordered)}\n"
-        f"🔬 <b>診斷</b>：{pollutant_insight(ordered)}\n"
-        f"🧭 運動 <code>{r['run'][1]}</code>｜曬衣 <code>{r['dry'][1]}</code>"
+        f"<b>擴散</b>：{dispersion_comment(ordered)}\n"
+        f"<b>診斷</b>：{pollutant_insight(ordered)}\n"
+        f"運動 <code>{r['run'][1]}</code>｜曬衣 <code>{r['dry'][1]}</code>"
         "</blockquote>",
     ]
     return "\n".join(lines)
@@ -324,8 +324,8 @@ def format_detail_html(sites: list[dict]) -> str:
     county = html.escape(sites[0]["county"])
     pubtime = html.escape(sites[0]["publishtime"])
     lines = [
-        f"🔬 <b>{county}｜完整 6 項污染物與風場</b>",
-        f"🕒 <code>{pubtime}</code>",
+        f"<b>{county}｜完整 6 項污染物與風場</b>",
+        f"更新時間：<code>{pubtime}</code>",
     ]
     for s in sites:
         fmt = lambda v: "—" if v is None else f"{v:g}"
@@ -333,10 +333,10 @@ def format_detail_html(sites: list[dict]) -> str:
         poll = html.escape(s["pollutant"] or "無明顯超標")
         lines.append(
             f"<blockquote>"
-            f"📌 <b>{html.escape(s['sitename'])}</b>（主污染物：{poll}）\n"
+            f"<b>{html.escape(s['sitename'])}</b>（主污染物：{poll}）\n"
             f"<code>PM2.5 {fmt(s['pm25']):>4}</code>｜<code>PM10 {fmt(s['pm10']):>4}</code>｜<code>O₃ {fmt(s['o3']):>4}</code>\n"
             f"<code>NO₂   {fmt(s['no2']):>4}</code>｜<code>SO₂  {fmt(s['so2']):>4}</code>｜<code>CO {fmt(s['co']):>4}</code>\n"
-            f"🌬️ {wind}"
+            f"風場：{wind}"
             f"</blockquote>"
         )
     return "\n".join(lines)
@@ -347,8 +347,8 @@ def format_nearest_html(nearest: list[dict]) -> str:
     dot, level, bar = aqi_level_info(best["aqi"])
     r = scenario_ratings(nearest)
     lines = [
-        "📡 <b>GPS 定位｜離你最近的 3 座測站</b>",
-        f"🕒 <code>{html.escape(best['publishtime'])}</code>",
+        "<b>GPS 定位｜最近的 3 座測站</b>",
+        f"更新時間：<code>{html.escape(best['publishtime'])}</code>",
         f"{dot} 最近 <b>{html.escape(best['county'])} {html.escape(best['sitename'])}</b>（約 <b>{best['distance_km']} km</b>）",
         f"　評級：<b>{level}</b> {bar}",
         "",
@@ -364,8 +364,8 @@ def format_nearest_html(nearest: list[dict]) -> str:
     lines += [
         "",
         "<blockquote>"
-        f"🔬 {pollutant_insight(nearest)}\n"
-        f"🏃 運動 <code>{r['run'][1]}</code>｜😷 過敏友善 <code>{r['allergy'][1]}</code>"
+        f"{pollutant_insight(nearest)}\n"
+        f"運動 <code>{r['run'][1]}</code>｜過敏友善 <code>{r['allergy'][1]}</code>"
         "</blockquote>",
     ]
     return "\n".join(lines)
@@ -379,17 +379,17 @@ def format_rank_html(all_sites: list[dict]) -> str:
     pubtime = html.escape(valid[0]["publishtime"]) if valid else ""
 
     lines = [
-        "🏆 <b>全臺即時空氣品質紅黑榜</b>",
-        f"🕒 <code>{pubtime}</code>｜全臺 {len(valid)} 站均 AQI <b>{avg_aqi}</b>",
+        "<b>全臺即時空氣品質紅黑榜</b>",
+        f"更新時間：<code>{pubtime}</code>｜全臺 {len(valid)} 站均 AQI <b>{avg_aqi}</b>",
         "",
-        "<blockquote><b>🌿 空氣最佳 Top 5</b>",
+        "<blockquote><b>空氣最佳 Top 5</b>",
     ]
     for i, s in enumerate(best5, 1):
         pm = int(s["pm25"]) if s["pm25"] is not None else "—"
         lines.append(f"{i}. 🟢 <b>{html.escape(s['county'][:2])}·{html.escape(s['sitename'])}</b>　<code>AQI {int(s['aqi']):>2}</code>｜<code>PM2.5 {pm}</code>")
     lines.append("</blockquote>")
 
-    lines.append("<blockquote><b>⚠️ 空氣最差 Top 5</b>")
+    lines.append("<blockquote><b>空氣最差 Top 5</b>")
     for i, s in enumerate(worst5, 1):
         dot, _, _ = aqi_level_info(s["aqi"])
         pm = int(s["pm25"]) if s["pm25"] is not None else "—"
@@ -406,26 +406,26 @@ def format_compare_html(sites_a: list[dict], sites_b: list[dict]) -> str:
     o3_a, o3_b = _avg([s["o3"] for s in sites_a]) or 0, _avg([s["o3"] for s in sites_b]) or 0
 
     if abs(aqi_a - aqi_b) < 0.5:
-        verdict = f"🤝 <b>{ca}</b> 與 <b>{cb}</b> 目前空氣品質旗鼓相當！"
+        verdict = f"<b>{ca}</b> 與 <b>{cb}</b> 目前空氣品質相當。"
     elif aqi_a < aqi_b:
-        verdict = f"🏆 <b>{ca}</b> 空氣較佳（平均 AQI 低 <b>{round(aqi_b - aqi_a, 1)}</b> 點）"
+        verdict = f"<b>{ca}</b> 空氣較佳（平均 AQI 低 <b>{round(aqi_b - aqi_a, 1)}</b> 點）"
     else:
-        verdict = f"🏆 <b>{cb}</b> 空氣較佳（平均 AQI 低 <b>{round(aqi_a - aqi_b, 1)}</b> 點）"
+        verdict = f"<b>{cb}</b> 空氣較佳（平均 AQI 低 <b>{round(aqi_a - aqi_b, 1)}</b> 點）"
 
     da, la, _ = aqi_level_info(aqi_a)
     db, lb, _ = aqi_level_info(aqi_b)
     return "\n".join([
-        f"⚔️ <b>雙城空品 PK｜{ca} vs {cb}</b>",
-        f"🕒 <code>{pubtime}</code>",
+        f"<b>雙城空品對比｜{ca} vs {cb}</b>",
+        f"更新時間：<code>{pubtime}</code>",
         verdict,
         "",
         "<blockquote>"
         f"{da} <b>{ca}</b>（{la}｜{len(sites_a)} 站）\n"
         f"　<code>AQI {aqi_a:>4}</code>｜<code>PM2.5 {pm_a:>4}</code>｜<code>O₃ {o3_a:>4}</code>\n"
-        f"　💨 {dispersion_comment(sites_a)}\n\n"
+        f"　風場：{dispersion_comment(sites_a)}\n\n"
         f"{db} <b>{cb}</b>（{lb}｜{len(sites_b)} 站）\n"
         f"　<code>AQI {aqi_b:>4}</code>｜<code>PM2.5 {pm_b:>4}</code>｜<code>O₃ {o3_b:>4}</code>\n"
-        f"　💨 {dispersion_comment(sites_b)}"
+        f"　風場：{dispersion_comment(sites_b)}"
         "</blockquote>",
     ])
 
@@ -452,23 +452,23 @@ def format_overview_html(all_sites: list[dict]) -> str:
     bad = sum(1 for r in rows if r["aqi"] > 100)
     pubtime = html.escape(all_sites[0]["publishtime"]) if all_sites else ""
     return "\n".join([
-        "🗺️ <b>全臺 22 縣市即時空品總覽</b>",
-        f"🕒 <code>{pubtime}</code>",
+        "<b>全臺 22 縣市即時空品總覽</b>",
+        f"更新時間：<code>{pubtime}</code>",
         "<blockquote>"
-        f"📊 全臺縣市均 AQI：<b>{avg_tw}</b>\n"
+        f"全臺縣市均 AQI：<b>{avg_tw}</b>\n"
         f"🟢 良好：<b>{good}</b> 縣市　🟡 普通：<b>{mod}</b> 縣市　🟠+ 警示：<b>{bad}</b> 縣市\n"
-        f"🌿 最佳縣市：<b>{html.escape(rows[-1]['county'])}</b>（AQI {rows[-1]['aqi']}）\n"
-        f"⚠️ 最高縣市：<b>{html.escape(rows[0]['county'])}</b>（AQI {rows[0]['aqi']}）"
+        f"最佳縣市：<b>{html.escape(rows[-1]['county'])}</b>（AQI {rows[-1]['aqi']}）\n"
+        f"最高縣市：<b>{html.escape(rows[0]['county'])}</b>（AQI {rows[0]['aqi']}）"
         "</blockquote>",
-        "💡 直接輸入縣市名稱或點按鈕即可查看各測站儀表板。",
+        "直接輸入縣市名稱或點選下方按鈕查看各測站資訊。",
     ])
 
 
 def format_favorites_html(fav_counties: list[str], all_sites: list[dict]) -> str:
     pubtime = html.escape(all_sites[0]["publishtime"]) if all_sites else ""
     lines = [
-        "⭐ <b>我的關注縣市即時總覽</b>",
-        f"🕒 <code>{pubtime}</code>",
+        "<b>我的關注縣市即時總覽</b>",
+        f"更新時間：<code>{pubtime}</code>",
         "<blockquote>",
     ]
     for c in fav_counties:
@@ -480,7 +480,7 @@ def format_favorites_html(fav_counties: list[str], all_sites: list[dict]) -> str
         dot, level, _ = aqi_level_info(avg_a)
         lines.append(f"{dot} <b>{html.escape(c)}</b>（{level}）　<code>AQI {avg_a}</code>｜<code>PM2.5 {avg_p}</code>")
     lines.append("</blockquote>")
-    lines.append("👇 點下方按鈕可直接開啟該縣市完整儀表板：")
+    lines.append("點選下方按鈕開啟對應縣市儀表板：")
     return "\n".join(lines)
 
 
@@ -576,12 +576,12 @@ def format_pollutant_html(
         val = station.get(pol_key)
         val_txt = f"{val:g} {unit}" if val is not None else "無資料"
         return "\n".join([
-            f"🧪 <b>{html.escape(county)}·{html.escape(station['sitename'])} — {meta['name']}</b>",
-            f"🕒 <code>{pubtime}</code>",
+            f"<b>{html.escape(county)}·{html.escape(station['sitename'])} — {meta['name']}</b>",
+            f"更新時間：<code>{pubtime}</code>",
             "<blockquote>"
-            f"📍 本測站數值：<b>{val_txt}</b>（{html.escape(station['status'])}）\n"
-            f"📊 {html.escape(county)}平均：<b>{c_avg if c_avg is not None else '無'} {unit}</b>　｜　全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>\n"
-            f"ℹ️ {meta['desc']}"
+            f"本測站數值：<b>{val_txt}</b>（{html.escape(station['status'])}）\n"
+            f"{html.escape(county)}平均：<b>{c_avg if c_avg is not None else '無'} {unit}</b>　｜　全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>\n"
+            f"{meta['desc']}"
             "</blockquote>",
         ])
 
@@ -598,11 +598,11 @@ def format_pollutant_html(
             for s in valid[:8]
         ) or "<i>此縣市目前無該污染物讀數</i>"
         return "\n".join([
-            f"🧪 <b>{county} — {meta['name']}</b>",
-            f"🕒 <code>{pubtime}</code>",
+            f"<b>{county} — {meta['name']}</b>",
+            f"更新時間：<code>{pubtime}</code>",
             "<blockquote>"
-            f"📊 縣市平均：<b>{c_avg if c_avg is not None else '無'} {unit}</b>　｜　全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>\n"
-            f"ℹ️ {meta['desc']}"
+            f"縣市平均：<b>{c_avg if c_avg is not None else '無'} {unit}</b>　｜　全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>\n"
+            f"{meta['desc']}"
             "</blockquote>",
             f"<blockquote>{rows}</blockquote>",
         ])
@@ -621,10 +621,10 @@ def format_pollutant_html(
         for i, s in enumerate(valid_all[-3:][::-1], start=1)
     ) or "<i>目前無有效資料</i>"
     return "\n".join([
-        f"🧪 <b>全臺即時 {meta['name']} 監測</b>",
-        f"🕒 <code>{pubtime}</code>　｜　全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>",
-        f"<blockquote>ℹ️ {meta['desc']}</blockquote>",
-        f"🔴 <b>濃度最高 Top 5</b>\n<blockquote>{top_lines}</blockquote>",
-        f"🟢 <b>濃度最低 Top 3</b>\n<blockquote>{low_lines}</blockquote>",
+        f"<b>全臺即時 {meta['name']} 監測</b>",
+        f"更新時間：<code>{pubtime}</code>　｜　全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>",
+        f"<blockquote>{meta['desc']}</blockquote>",
+        f"<b>濃度最高 Top 5</b>\n<blockquote>{top_lines}</blockquote>",
+        f"<b>濃度最低 Top 3</b>\n<blockquote>{low_lines}</blockquote>",
     ])
 

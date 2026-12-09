@@ -11,6 +11,15 @@ from monitor import list_llm_models, report_issue
 
 logger = logging.getLogger(__name__)
 
+_ORIG_REQ_POST = getattr(requests, "post", None)
+_HTTP_SESSION = requests.Session() if hasattr(requests, "Session") else None
+
+
+def _http_post(*args, **kwargs):
+    if _HTTP_SESSION is not None and getattr(requests, "post", None) is _ORIG_REQ_POST:
+        return _HTTP_SESSION.post(*args, **kwargs)
+    return requests.post(*args, **kwargs)
+
 TW_TZ = timezone(timedelta(hours=8))
 DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_MODEL = "openai/gpt-oss-120b"
@@ -245,7 +254,7 @@ def _probe_completion(base_url: str, api_key: str, model: str) -> tuple[bool, in
         payload["reasoning_effort"] = "low"
 
     try:
-        resp = requests.post(url, headers=headers, json=payload, timeout=(4, 10))
+        resp = _http_post(url, headers=headers, json=payload, timeout=(4, 10))
         if resp.status_code == 401:
             return False, 401, "HTTP 401（LLM_API_KEY 無效或已失效）"
         if resp.status_code >= 400:
@@ -528,7 +537,7 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
         if base_url.startswith("https://api.groq.com") and candidate_model.startswith("openai/gpt-oss"):
             payload["reasoning_effort"] = "low"
         try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=(4, 15))
+            resp = _http_post(url, headers=headers, json=payload, timeout=(4, 15))
             if resp.status_code == 401:
                 report_issue(
                     "llm_auth",

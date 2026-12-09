@@ -10,6 +10,22 @@ import requests
 
 logger = logging.getLogger(__name__)
 
+_ORIG_REQ_GET = getattr(requests, "get", None)
+_ORIG_REQ_PATCH = getattr(requests, "patch", None)
+_HTTP_SESSION = requests.Session() if hasattr(requests, "Session") else None
+
+
+def _http_get(*args, **kwargs):
+    if _HTTP_SESSION is not None and getattr(requests, "get", None) is _ORIG_REQ_GET:
+        return _HTTP_SESSION.get(*args, **kwargs)
+    return requests.get(*args, **kwargs)
+
+
+def _http_patch(*args, **kwargs):
+    if _HTTP_SESSION is not None and getattr(requests, "patch", None) is _ORIG_REQ_PATCH:
+        return _HTTP_SESSION.patch(*args, **kwargs)
+    return requests.patch(*args, **kwargs)
+
 TW_TZ = timezone(timedelta(hours=8))
 MANAGED_FILES = ("favorites.json", "usage_stats.json", "schedules.json")
 GIST_API = "https://api.github.com/gists/{gist_id}"
@@ -71,7 +87,7 @@ def pull_all_from_gist(data_dir: Path, only_files: set[str] | None = None) -> di
     restored: dict[str, bool] = {}
     targets = MANAGED_FILES if only_files is None else tuple(f for f in MANAGED_FILES if f in only_files)
     try:
-        resp = requests.get(
+        resp = _http_get(
             GIST_API.format(gist_id=gist_id),
             headers=_headers(),
             timeout=(4, 6),
@@ -109,7 +125,7 @@ def _patch_gist(files_map: dict[str, str]) -> tuple[bool, str]:
     gist_id = os.getenv("GIST_ID", "").strip()
     payload = {"files": {k: {"content": v} for k, v in files_map.items()}}
     try:
-        resp = requests.patch(
+        resp = _http_patch(
             GIST_API.format(gist_id=gist_id),
             headers=_headers(),
             json=payload,

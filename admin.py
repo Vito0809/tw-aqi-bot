@@ -13,7 +13,7 @@ from telegram.constants import ChatAction, ParseMode
 from telegram.error import Forbidden, RetryAfter
 from telegram.ext import Application, CommandHandler, ContextTypes
 
-from ai_chat import get_llm_status, is_llm_enabled, probe_and_repair_llm
+from ai_chat import get_llm_status, is_llm_enabled, probe_and_repair_llm, prune_ai_memory
 from aqi_api import clear_cache, fetch_all, get_cache_info, heal_moenv_api
 from chart import make_stats_chart, make_trend_chart
 from cloud_sync import (
@@ -616,6 +616,7 @@ async def _run_system_self_heal(app: Application | None = None, force: bool = Fa
     prune_fn = _runtime.get("prune_temp_states")
     if callable(prune_fn):
         prune_fn()
+    prune_ai_memory()
     mem_res = await asyncio.to_thread(heal_memory_usage)
     checks.append(("容器記憶體", mem_res))
 

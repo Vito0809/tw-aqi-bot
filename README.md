@@ -43,7 +43,7 @@ tw-aqi-bot/
 | **雲端同步** (`cloud_sync.py`) | GitHub Gist 短暫失敗或逾時 | 保留未送出批次不遺失，重新排入佇列並以指數退避自動重試（最多 3 次），巡檢時主動補送殘留佇列 |
 | **Telegram 連線與推播** (`bot.py` / `admin.py` / `scheduler.py`) | Webhook 失效或異常、用戶封鎖機器人、Polling 衝突 | 巡檢驗證 `get_webhook_info()` 異常時自動重新註冊 Webhook；推播遇 `Forbidden` 自動停用該用戶失效排程；忽略過期按鈕 `BadRequest`；Polling 連續衝突達上限時自動結束行程交由容器平台重啟 |
 | **背景工作迴圈** (`bot.py`) | 排程迴圈或日誌匯總協程意外終止 | Watchdog 偵測協程結束時自動重新建立背景任務，無需整機重啟 |
-| **容器記憶體** (`monitor.py` / `admin.py`) | 容器 RSS 接近 Render 512 MB 上限或暫存狀態堆積 | 自動清理逾期暫存狀態並觸發 `gc.collect()` 回收記憶體；若仍逼近臨界值立即通知管理員 |
+| **容器記憶體** (`monitor.py` / `admin.py`) | 容器 RSS 接近 Render 512 MB 上限或暫存狀態堆積 | 自動清理逾期暫存狀態與 AI 閒置對話記憶體並觸發 `gc.collect()` 回收；若仍逼近臨界值立即通知管理員 |
 
 ## 指令一覽
 
@@ -109,7 +109,9 @@ tw-aqi-bot/
 3. 啟動後程式會自動偵測 `RENDER_EXTERNAL_URL` 啟用 HTTPS Webhook 模式（附 `X-Telegram-Bot-Api-Secret-Token` 驗證）。
 4. 若要避免 Render Free 方案閒置 15 分鐘休眠造成 30～50 秒冷啟動，可至 [UptimeRobot](https://uptimerobot.com/) 建立每 5 分鐘請求一次 `https://<your-render-url>/health` 的 HTTP 監控。
 
-## 自動化測試
+## 自動化測試與 CI
+
+每次推送至 `main` 或建立 PR 時，GitHub Actions（`.github/workflows/ci.yml`）會自動以 Python 3.12 執行語法編譯與完整單元測試（含 Matplotlib 繪圖測試）：
 
 ```bash
 python3 -m unittest test_stats.py -v

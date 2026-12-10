@@ -34,6 +34,7 @@ MODEL_COOLDOWN_SEC = 600.0
 MODEL_DEPRECATED_COOLDOWN_SEC = 1800.0
 MAX_HISTORY_TURNS = 6
 MAX_USERS_IN_MEM = 200
+HISTORY_TTL_SEC = 7200.0
 
 _lock = threading.Lock()
 _histories: dict[int, list[dict[str, str]]] = {}
@@ -204,6 +205,39 @@ def reset_llm_runtime_state() -> None:
 def clear_history(user_id: int) -> None:
     with _lock:
         _histories.pop(user_id, None)
+
+
+def _prune_memory_locked(now: float) -> int:
+    removed = 0
+    for uid, ts in list(_last_call.items()):
+        if now - ts > HISTORY_TTL_SEC:
+            _last_call.pop(uid, None)
+            if _histories.pop(uid, None) is not None:
+                removed += 1
+    for uid in list(_histories.keys()):
+        if uid not in _last_call:
+            _histories.pop(uid, None)
+            removed += 1
+    if len(_histories) > MAX_USERS_IN_MEM:
+        ranked = sorted(_histories.keys(), key=lambda u: _last_call.get(u, 0.0))
+        excess = len(_histories) - MAX_USERS_IN_MEM
+        for uid in ranked[:excess]:
+            _histories.pop(uid, None)
+            _last_call.pop(uid, None)
+            removed += 1
+    if len(_last_call) > MAX_USERS_IN_MEM * 2:
+        ranked_calls = sorted(_last_call.items(), key=lambda kv: kv[1])
+        excess_calls = len(_last_call) - MAX_USERS_IN_MEM * 2
+        for uid, _ in ranked_calls[:excess_calls]:
+            if uid not in _histories:
+                _last_call.pop(uid, None)
+    return removed
+
+
+def prune_ai_memory(now: float | None = None) -> int:
+    cur = time.monotonic() if now is None else float(now)
+    with _lock:
+        return _prune_memory_locked(cur)
 
 
 def _record_probe_status(
@@ -488,8 +522,8 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
             wait = round(COOLDOWN_SEC - (now - prev), 1)
             return f"請稍候 {wait} 秒再提問。"
         _last_call[user_id] = now
-        if len(_histories) > MAX_USERS_IN_MEM:
-            _histories.clear()
+        if len(_histories) > MAX_USERS_IN_MEM or len(_last_call) > MAX_USERS_IN_MEM * 2:
+            _prune_memory_locked(now)
         history = list(_histories.get(user_id, [])) if keep_history else []
 
     aqi_ctx = _extract_aqi_context(question)

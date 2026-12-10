@@ -532,7 +532,7 @@ async def send_pollutant(
 
 
 async def send_favorites(target_msg, user_id: int):
-    favs = get_favorites(user_id)
+    favs = await asyncio.to_thread(get_favorites, user_id)
     if not favs:
         await target_msg.reply_text(
             "<b>尚未加入任何關注縣市</b>\n"
@@ -756,7 +756,7 @@ async def chat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if user_id in _ai_chat_users:
         _ai_chat_users.discard(user_id)
-        set_ai_chat_mode(user_id, False)
+        await asyncio.to_thread(set_ai_chat_mode, user_id, False)
         await update.message.reply_text(
             "已結束連續對話，現在直接輸入縣市或測站名稱即可查詢空品。",
             reply_markup=main_menu_inline(),
@@ -766,7 +766,7 @@ async def chat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("目前尚未設定模型金鑰，暫時無法使用對話功能。")
         return
     _ai_chat_users.add(user_id)
-    set_ai_chat_mode(user_id, True)
+    await asyncio.to_thread(set_ai_chat_mode, user_id, True)
     await update.message.reply_text(
         "已進入連續對話模式，直接打字即可提問（隨時可點下方按鈕結束）：",
         reply_markup=ai_chat_inline(),
@@ -984,7 +984,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await q.message.reply_text("目前尚未設定模型金鑰，暫時無法使用對話功能。")
                 return
             _ai_chat_users.add(user_id)
-            set_ai_chat_mode(user_id, True)
+            await asyncio.to_thread(set_ai_chat_mode, user_id, True)
             await q.message.reply_text(
                 "已進入連續對話模式，直接打字即可提問（隨時可點下方按鈕結束）：",
                 reply_markup=ai_chat_inline(),
@@ -994,7 +994,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("已清除這次的對話紀錄。", reply_markup=ai_chat_inline())
         elif act == "exit":
             _ai_chat_users.discard(user_id)
-            set_ai_chat_mode(user_id, False)
+            await asyncio.to_thread(set_ai_chat_mode, user_id, False)
             await q.message.reply_text("已結束連續對話，回到空品查詢。", reply_markup=main_menu_inline())
     elif data.startswith("ntf:"):
         parts = data.split(":", 2)
@@ -1083,14 +1083,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if not draft or not draft.get("county"):
                 await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
                 return
-            ok, msg_txt, _ = add_schedule(user_id, draft["county"], list(draft["days"]), arg)
+            ok, msg_txt, _ = await asyncio.to_thread(add_schedule, user_id, draft["county"], list(draft["days"]), arg)
             prefix = f"{msg_txt}\n\n"
             await _edit_or_reply(q.message, prefix + _format_notify_list_html(user_id), notify_list_inline(user_id))
         elif act == "tog":
-            toggle_schedule(user_id, arg)
+            await asyncio.to_thread(toggle_schedule, user_id, arg)
             await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
         elif act == "del":
-            delete_schedule(user_id, arg)
+            await asyncio.to_thread(delete_schedule, user_id, arg)
             await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
     elif data.startswith("alt:"):
         parts = data.split(":", 2)
@@ -1407,7 +1407,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
         _notify_drafts.pop(user_id, None)
-        ok, msg_txt, _ = add_schedule(user_id, draft["county"], list(draft["days"]), parsed)
+        ok, msg_txt, _ = await asyncio.to_thread(add_schedule, user_id, draft["county"], list(draft["days"]), parsed)
         prefix = f"{msg_txt}\n\n"
         await update.message.reply_text(
             prefix + _format_notify_list_html(user_id),
@@ -1618,7 +1618,8 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
             reset_stats_cache()
             reset_scheduler_cache()
             heal_note = f"已觸發本機資料自癒：{storage_res.get('action')}"
-    report_issue(
+    await asyncio.to_thread(
+        report_issue,
         f"err:{type(err).__name__}",
         f"未預期例外：{type(err).__name__}",
         str(err) or repr(err),
@@ -1694,7 +1695,8 @@ async def _health_monitor_loop(app: Application | None = None):
                 summary = "；".join(f"{name}: {r.get('detail')}" for name, r in failed_items)
                 actions = "；".join(str(r.get("action") or "") for _, r in failed_items if r.get("action"))
                 cat = "llm_auth" if any(r.get("auth_error") for _, r in failed_items) else "system_health"
-                report_issue(
+                await asyncio.to_thread(
+                    report_issue,
                     cat,
                     f"全系統巡檢發現 {len(failed_items)} 項異常",
                     summary,
@@ -1703,7 +1705,8 @@ async def _health_monitor_loop(app: Application | None = None):
             elif repaired_items:
                 summary = "；".join(f"{name}: {r.get('detail')}" for name, r in repaired_items)
                 actions = "；".join(str(r.get("action") or "") for _, r in repaired_items if r.get("action"))
-                report_issue(
+                await asyncio.to_thread(
+                    report_issue,
                     "system_repaired",
                     f"全系統已自動完成 {len(repaired_items)} 項自我修復",
                     summary,
@@ -1864,7 +1867,7 @@ def _build_application(use_webhook: bool) -> Application:
 
 
 async def _run_webhook(app: Application, base_url: str, port: int) -> None:
-    global _scheduler_task
+    global _scheduler_task, _monitor_task, _digest_task
     import tornado.web
 
     secret = hashlib.sha256(TOKEN.encode("utf-8")).hexdigest()[:32]
@@ -1921,6 +1924,10 @@ async def _run_webhook(app: Application, base_url: str, port: int) -> None:
             logger.warning("執行 post_init 發生例外：%s", exc)
             if _scheduler_task is None or _scheduler_task.done():
                 _scheduler_task = asyncio.create_task(_schedule_loop(app))
+            if _monitor_task is None or _monitor_task.done():
+                _monitor_task = asyncio.create_task(_health_monitor_loop(app))
+            if _digest_task is None or _digest_task.done():
+                _digest_task = asyncio.create_task(_log_digest_loop())
         for attempt in range(1, 6):
             try:
                 await app.bot.set_webhook(
@@ -1938,12 +1945,20 @@ async def _run_webhook(app: Application, base_url: str, port: int) -> None:
                 await asyncio.sleep(3)
 
         await stop_event.wait()
-        if _scheduler_task is not None and not _scheduler_task.done():
-            _scheduler_task.cancel()
-        if _monitor_task is not None and not _monitor_task.done():
-            _monitor_task.cancel()
-        if _digest_task is not None and not _digest_task.done():
-            _digest_task.cancel()
+        tasks_to_stop = [
+            t for t in (_scheduler_task, _monitor_task, _digest_task, *list(_bg_tasks))
+            if t is not None and not t.done()
+        ]
+        for t in tasks_to_stop:
+            t.cancel()
+        if tasks_to_stop:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks_to_stop, return_exceptions=True),
+                    timeout=5.0,
+                )
+            except asyncio.TimeoutError:
+                logger.warning("關機等待背景任務收尾逾時，將直接執行雲端同步。")
         await asyncio.to_thread(flush_now)
         await app.stop()
     http_server.stop()

@@ -866,5 +866,61 @@ class ModularArchitectureTests(unittest.TestCase):
         self.assertIn("bot.py", df_src)
 
 
+
+class ReliabilityAndAsyncTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            import ai_chat
+        except ImportError as exc:
+            self.skipTest(f"missing test dependency: {exc}")
+        self.ai_chat = ai_chat
+        self.ai_chat.reset_llm_runtime_state()
+
+    def tearDown(self):
+        self.ai_chat.reset_llm_runtime_state()
+
+    def test_ai_memory_ttl_and_oldest_eviction_preserves_active_users(self):
+        now = 10_000.0
+        with self.ai_chat._lock:
+            # Expired user (older than HISTORY_TTL_SEC)
+            self.ai_chat._histories[1] = [{"role": "user", "content": "old"}]
+            self.ai_chat._last_call[1] = now - self.ai_chat.HISTORY_TTL_SEC - 60.0
+            # Active user
+            self.ai_chat._histories[2] = [{"role": "user", "content": "recent"}]
+            self.ai_chat._last_call[2] = now - 30.0
+        removed = self.ai_chat.prune_ai_memory(now=now)
+        self.assertEqual(removed, 1)
+        self.assertNotIn(1, self.ai_chat._histories)
+        self.assertNotIn(1, self.ai_chat._last_call)
+        self.assertIn(2, self.ai_chat._histories)
+
+        # Overflow cap evicts oldest entries without wiping newest active user
+        with self.ai_chat._lock:
+            for uid in range(100, 100 + self.ai_chat.MAX_USERS_IN_MEM + 10):
+                self.ai_chat._histories[uid] = [{"role": "user", "content": "hi"}]
+                self.ai_chat._last_call[uid] = now - 500.0 + (uid - 100)
+        removed_cap = self.ai_chat.prune_ai_memory(now=now)
+        self.assertGreaterEqual(removed_cap, 10)
+        self.assertLessEqual(len(self.ai_chat._histories), self.ai_chat.MAX_USERS_IN_MEM)
+        self.assertIn(2, self.ai_chat._histories)
+
+    def test_bot_async_io_and_graceful_shutdown_hardening(self):
+        bot_src = Path(__file__).with_name("bot.py").read_text(encoding="utf-8")
+        admin_src = Path(__file__).with_name("admin.py").read_text(encoding="utf-8")
+        self.assertIn("await asyncio.to_thread(\n        report_issue,", bot_src)
+        self.assertIn("await asyncio.to_thread(get_favorites, user_id)", bot_src)
+        self.assertIn("await asyncio.to_thread(set_ai_chat_mode, user_id, True)", bot_src)
+        self.assertIn("await asyncio.to_thread(add_schedule,", bot_src)
+        self.assertIn("asyncio.gather(*tasks_to_stop, return_exceptions=True)", bot_src)
+        self.assertIn("prune_ai_memory()", admin_src)
+
+    def test_github_actions_ci_workflow_present(self):
+        ci_file = Path(__file__).parent / ".github" / "workflows" / "ci.yml"
+        self.assertTrue(ci_file.exists())
+        ci_text = ci_file.read_text(encoding="utf-8")
+        self.assertIn("python -m py_compile *.py", ci_text)
+        self.assertIn("python -m unittest test_stats.py -v", ci_text)
+
+
 if __name__ == "__main__":
     unittest.main()

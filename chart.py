@@ -25,6 +25,91 @@ GRID = "#334155"
 
 _PLOT_LOCK = threading.Lock()
 
+# Rendered chart bytes, keyed by chart type + inputs + data publish time.
+# The shared charts (overview, ranking, compare) are identical for every
+# user until the data changes, so re-rendering them per user is wasted work.
+_CHART_CACHE: dict[tuple, bytes] = {}
+_CHART_CACHE_LOCK = threading.Lock()
+_CHART_CACHE_MAX_ENTRIES = 32
+_CHART_CACHE_STATS = {"hits": 0, "misses": 0}
+
+
+def clear_chart_cache() -> None:
+    with _CHART_CACHE_LOCK:
+        _CHART_CACHE.clear()
+        _CHART_CACHE_STATS["hits"] = 0
+        _CHART_CACHE_STATS["misses"] = 0
+
+
+def get_chart_cache_info() -> dict:
+    with _CHART_CACHE_LOCK:
+        return {
+            "entries": len(_CHART_CACHE),
+            "hits": _CHART_CACHE_STATS["hits"],
+            "misses": _CHART_CACHE_STATS["misses"],
+        }
+
+
+def _sites_fingerprint(sites: list[dict] | None) -> tuple:
+    if not sites:
+        return ()
+    return tuple(
+        (
+            s.get("county", ""),
+            s.get("sitename", ""),
+            s.get("aqi"),
+            s.get("pm25"),
+            s.get("pm10"),
+            s.get("o3"),
+            s.get("no2"),
+            s.get("so2"),
+            s.get("co"),
+            s.get("publishtime", ""),
+        )
+        for s in sites
+    )
+
+
+def _cached_chart(key: tuple, render_fn):
+    """Return a fresh BytesIO for a cached render, or render and store it."""
+    with _CHART_CACHE_LOCK:
+        cached = _CHART_CACHE.get(key)
+        if cached is not None:
+            _CHART_CACHE_STATS["hits"] += 1
+            return io.BytesIO(cached)
+        _CHART_CACHE_STATS["misses"] += 1
+    buf = render_fn()
+    data = buf.getvalue()
+    with _CHART_CACHE_LOCK:
+        _CHART_CACHE[key] = data
+        while len(_CHART_CACHE) > _CHART_CACHE_MAX_ENTRIES:
+            _CHART_CACHE.pop(next(iter(_CHART_CACHE)))
+    return io.BytesIO(data)
+
+
+def warm_shared_charts(all_sites: list[dict]) -> None:
+    """Pre-render the two charts shared by all users for this data snapshot.
+    Safe to call on every refresh: cache hits make it a no-op."""
+    if not all_sites:
+        return
+    make_overview_chart(all_sites)
+    make_ranking_chart(all_sites)
+
+
+def _cached_plot(key_fn):
+    """Cache a chart render by a key derived from its arguments. A cache
+    hit skips Matplotlib entirely; a miss renders under the plot lock."""
+
+    def decorator(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            key = key_fn(*args, **kwargs)
+            return _cached_chart(key, lambda: fn(*args, **kwargs))
+
+        return wrapper
+
+    return decorator
+
 
 def _locked_plot(fn):
     @functools.wraps(fn)
@@ -77,6 +162,7 @@ def _short_site_label(s: dict) -> str:
     return name if name.startswith(c2) else f"{c2}·{name}"
 
 
+@_cached_plot(lambda sites, all_sites, custom_title=None: ("comparison", _sites_fingerprint(sites), _sites_fingerprint(all_sites), custom_title or ""))
 @_locked_plot
 def make_comparison_chart(sites: list[dict], all_sites: list[dict], custom_title: str = None) -> io.BytesIO:
     avg_aqi = _avg([s["aqi"] for s in all_sites])
@@ -176,6 +262,7 @@ def make_comparison_chart(sites: list[dict], all_sites: list[dict], custom_title
     return buf
 
 
+@_cached_plot(lambda all_sites: ("ranking", _sites_fingerprint(all_sites)))
 @_locked_plot
 def make_ranking_chart(all_sites: list[dict]) -> io.BytesIO:
     valid = sorted([s for s in all_sites if s["aqi"] is not None], key=lambda x: x["aqi"])
@@ -214,6 +301,7 @@ def make_ranking_chart(all_sites: list[dict]) -> io.BytesIO:
     return buf
 
 
+@_cached_plot(lambda sites_a, sites_b: ("compare", _sites_fingerprint(sites_a), _sites_fingerprint(sites_b)))
 @_locked_plot
 def make_compare_chart(sites_a: list[dict], sites_b: list[dict]) -> io.BytesIO:
     ca, cb = sites_a[0]["county"], sites_b[0]["county"]
@@ -260,6 +348,7 @@ def make_compare_chart(sites_a: list[dict], sites_b: list[dict]) -> io.BytesIO:
     return buf
 
 
+@_cached_plot(lambda all_sites: ("overview", _sites_fingerprint(all_sites)))
 @_locked_plot
 def make_overview_chart(all_sites: list[dict]) -> io.BytesIO:
     rows = get_county_summary(all_sites)
@@ -299,6 +388,7 @@ def make_overview_chart(all_sites: list[dict]) -> io.BytesIO:
     return buf
 
 
+@_cached_plot(lambda summary: ("stats", summary.get("date_tw", ""), summary.get("total_users"), summary.get("today_users"), summary.get("total_queries"), summary.get("today_queries"), tuple(tuple(c) for c in (summary.get("top_counties") or []))))
 @_locked_plot
 def make_stats_chart(summary: dict) -> io.BytesIO:
     top_counties = summary.get("top_counties") or []
@@ -384,6 +474,7 @@ def make_stats_chart(summary: dict) -> io.BytesIO:
     return buf
 
 
+@_cached_plot(lambda trend, summary: ("trend", tuple((r.get("date"), r.get("queries"), r.get("users")) for r in trend), summary.get("total_users")))
 @_locked_plot
 def make_trend_chart(trend: list[dict], summary: dict) -> io.BytesIO:
     dates = [r["date"] for r in trend]
@@ -451,6 +542,7 @@ def make_trend_chart(trend: list[dict], summary: dict) -> io.BytesIO:
     return buf
 
 
+@_cached_plot(lambda pol_key, all_sites, county_sites=None, station=None: ("pollutant", pol_key, _sites_fingerprint(all_sites), _sites_fingerprint(county_sites), _sites_fingerprint([station]) if station else ()))
 @_locked_plot
 def make_pollutant_chart(
     pol_key: str,

@@ -10,7 +10,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY aqi_api.py chart.py keyboards.py admin.py bot.py storage.py stats.py cloud_sync.py scheduler.py ai_chat.py monitor.py ./
+COPY *.py ./
 
 RUN mkdir -p /tmp/matplotlib && chown -R appuser:appuser /app /tmp/matplotlib
 

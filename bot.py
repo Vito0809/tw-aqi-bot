@@ -49,14 +49,23 @@ from aqi_api import (
     fetch_all,
     find_nearest_stations,
     format_compare_html,
+    format_compare_html_v2,
     format_county_html,
+    format_county_html_v2,
     format_detail_html,
+    format_detail_html_v2,
     format_favorites_html,
+    format_favorites_html_v2,
     format_nearest_html,
+    format_nearest_html_v2,
     format_overview_html,
+    format_overview_html_v2,
     format_pollutant_html,
+    format_pollutant_html_v2,
     format_rank_html,
+    format_rank_html_v2,
     format_scenario_html,
+    format_scenario_html_v2,
     is_using_stale_cache,
     normalize_county,
     normalize_pollutant,
@@ -72,28 +81,53 @@ from chart import (
 from cloud_sync import flush_now, heal_local_storage, is_cloud_sync_enabled, pull_all_from_gist
 from keyboards import (
     ai_chat_inline,
+    ai_chat_inline_v2,
     alert_counties_inline,
+    alert_counties_inline_v2,
     alert_list_inline,
+    alert_list_inline_v2,
     alert_region_inline,
+    alert_region_inline_v2,
     alert_stations_inline,
+    alert_stations_inline_v2,
     alert_threshold_inline,
+    alert_threshold_inline_v2,
     county_action_buttons,
+    county_action_buttons_v2,
     guide_tabs_inline,
+    guide_tabs_inline_v2,
+    home_counties_inline,
+    home_region_inline,
     main_menu_inline,
+    main_menu_inline_v2,
     notify_counties_inline,
+    notify_counties_inline_v2,
     notify_days_inline,
+    notify_days_inline_v2,
     notify_list_inline,
+    notify_list_inline_v2,
     notify_region_inline,
+    notify_region_inline_v2,
     notify_time_inline,
+    notify_time_inline_v2,
     pk_region1_inline,
+    pk_region1_inline_v2,
     pk_region2_inline,
+    pk_region2_inline_v2,
     pk_step1_inline,
+    pk_step1_inline_v2,
     pk_step2_inline,
+    pk_step2_inline_v2,
     pollutant_counties_inline,
+    pollutant_counties_inline_v2,
     pollutant_menu_inline,
+    pollutant_menu_inline_v2,
     pollutant_region_inline,
+    pollutant_region_inline_v2,
     pollutant_stations_inline,
+    pollutant_stations_inline_v2,
     quick_reply_keyboard,
+    quick_reply_keyboard_v2,
 )
 from monitor import (
     get_digest_interval_hours,
@@ -129,7 +163,16 @@ from stats import (
     record_query,
     reset_cache as reset_stats_cache,
 )
-from storage import get_ai_chat_users, get_favorites, set_ai_chat_mode, toggle_favorite
+from storage import (
+    get_ai_chat_users,
+    get_favorites,
+    get_home_county,
+    get_last_county,
+    set_ai_chat_mode,
+    set_home_county,
+    set_last_county,
+    toggle_favorite,
+)
 
 load_dotenv()
 TOKEN = os.getenv("TELEGRAM_TOKEN_V2") or os.getenv("TELEGRAM_TOKEN")
@@ -206,13 +249,27 @@ def _stale_banner() -> str:
     return "\n<i>[快取模式] 環境部即時連線逾時，目前顯示最近暫存資料</i>" if is_using_stale_cache() else ""
 
 
+# NEW INTERFACE (v2) flag. Legacy builders/formatters in keyboards.py and
+# aqi_api.py are kept intact and will be removed in a separate follow-up only
+# after the new interface is confirmed.
+USE_NEW_UI = True
+
+
+def _crumb(title: str, step: int, total: int, trail: str) -> str:
+    return f"<b>{title}（步驟 {step}/{total}）</b>\n<i>{trail}</i>\n"
+
+
+def _expired_button_notice() -> str:
+    return "⏰ 這個按鈕已過期，請重新操作："
+
+
 def _format_notify_list_html(user_id: int) -> str:
     items = get_user_schedules(user_id)
     if not items:
         return (
-            "<b>每週定時空品通知</b>\n"
-            "<blockquote>目前尚未設定任何排程。\n"
-            "點選下方「新增定時通知」，即可設定縣市、每週通知日與時間（臺灣時間 UTC+8），屆時系統將自動推播即時空品資訊。</blockquote>"
+            "<b>🔔 每週定時空品通知</b>\n"
+            "<i>目前沒有資料 — 點選下方「新增定時通知」開始設定。</i>\n"
+            "<blockquote>設定縣市、每週通知日與時間（臺灣時間 UTC+8），屆時系統將自動推播即時空品資訊。</blockquote>"
         )
     lines = []
     for i, s in enumerate(items, start=1):
@@ -230,8 +287,9 @@ def _format_alert_list_html(user_id: int) -> str:
     items = get_user_alerts(user_id)
     if not items:
         return (
-            "<b>空品惡化主動預警（自訂 AQI 閾值）</b>\n"
-            "<blockquote>目前尚未設定任何預警規則。\n"
+            "<b>⚠️ 空品惡化主動預警（自訂 AQI 閾值）</b>\n"
+            "<i>目前沒有資料 — 點選下方「新增縣市預警」或「新增測站預警」開始設定。</i>\n"
+            "<blockquote>可自由選擇「縣市」或「單一測站」，並自訂觸發門檻（例：AQI >= 101 橘警或任意 1~500 數值）。\n"
             "可自由選擇「縣市」或「單一測站」，並自訂觸發門檻（例：AQI >= 101 橘警或任意 1~500 數值）。\n"
             "系統將隨背景巡檢自動偵測，超標即主動推播通知（內建防洗版冷卻機制）。</blockquote>"
         )
@@ -303,32 +361,41 @@ def _format_threshold_alert_push_html(alert: dict, cur_aqi: int, matched_sites: 
         f"{detail_line}\n"
         f"• 發布時間：<code>{html.escape(str(pub))}</code>"
         "</blockquote>\n"
-        "外出建議配戴口罩並減少戶外劇烈活動。"
+        "外出建議配戴口罩並減少戶外劇烈活動。\n"
+        "<i>AQI 分級：🟢 良好　🟡 普通　🟠 敏感族群　🔴 不健康　🟣 非常不健康　🟤 危害</i>"
     )
 
 
 def _format_guide_html(tab: str) -> str:
+    _tab_names = {"aqi": "AQI 6 級標準", "pollutants": "6 大污染物", "tips": "防護與口罩"}
+    _crumb_line = f"<i>主選單 › 空品小百科 › {_tab_names.get(tab, 'AQI 6 級標準')}</i>\n"
+    _legend = "\n<i>AQI 分級：🟢 良好　🟡 普通　🟠 敏感族群　🔴 不健康　🟣 非常不健康　🟤 危害</i>"
     if tab == "pollutants":
         lines = [
             f"• <b>{m['name']}</b>（<code>{m['unit']}</code>）\n  {m['desc']}"
             for m in POLLUTANTS.values()
         ]
         return (
-            "<b>6 大空氣污染物說明</b>\n"
-            "<blockquote>" + "\n".join(lines) + "</blockquote>"
+            _crumb_line
+            + "<b>6 大空氣污染物說明</b>\n"
+            + "<blockquote>" + "\n".join(lines) + "</blockquote>"
+            + _legend
         )
     if tab == "tips":
         return (
-            "<b>空品防護與生活建議</b>\n"
+            _crumb_line
+            + "<b>空品防護與生活建議</b>\n"
             "<blockquote>"
             "• <b>何時戴口罩</b>：AQI 超過 100 或 PM2.5 超過 35 μg/m³ 時，建議外出配戴貼合臉部的醫療口罩或 N95 口罩。\n"
             "• <b>臭氧（O₃）特別提醒</b>：晴朗高溫的下午 13:00–17:00 臭氧最容易升高，且一般口罩無法過濾氣態臭氧，建議避開午後劇烈戶外運動。\n"
             "• <b>開窗與清淨機</b>：AQI ≤ 50 且有微風時適合開窗換氣；AQI > 100 建議關閉迎風面門窗並開啟空氣清淨機。\n"
             "• <b>陽台曬衣</b>：PM10 揚塵或 PM2.5 偏高時，室外衣物容易沾附微粒，建議改放室內除濕晾乾。"
             "</blockquote>"
+            + _legend
         )
     return (
-        "<b>環境部官方 AQI 6 級標準</b>\n"
+        _crumb_line
+        + "<b>環境部官方 AQI 6 級標準</b>\n"
         "<blockquote>"
         "🟢 <b>0–50 良好</b>：空氣品質令人滿意，幾乎無污染風險，適合所有戶外活動。\n"
         "🟡 <b>51–100 普通</b>：一般民眾可正常活動；極敏感族群建議留意身體狀況。\n"
@@ -337,6 +404,7 @@ def _format_guide_html(tab: str) -> str:
         "🟣 <b>201–300 非常不健康</b>：健康警報，建議停止戶外運動並待在室內開清淨機。\n"
         "🟤 <b>301–500 危害</b>：緊急狀況，全體民眾應避免外出。"
         "</blockquote>"
+        + _legend
     )
 
 
@@ -344,6 +412,13 @@ async def _edit_or_reply(msg, text: str, reply_markup: InlineKeyboardMarkup):
     try:
         if msg.text:
             await msg.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+            return
+    except BadRequest as exc:
+        low = str(exc).lower()
+        if "query is too old" in low:
+            await msg.reply_text(_expired_button_notice(), reply_markup=reply_markup)
+            return
+        if "message is not modified" in low:
             return
     except Exception:
         pass
@@ -386,15 +461,20 @@ async def send_county_dashboard(target_msg, user_id: int, query_text: str, force
             "• 雙城 PK：輸入 <code>台北 vs 台中</code>\n"
             "或直接點下方選單：",
             parse_mode=ParseMode.HTML,
-            reply_markup=main_menu_inline(),
+            reply_markup=main_menu_inline_v2(user_id),
         )
         return
 
     county_name = sites[0]["county"]
     _track_query(user_id, county=county_name)
-    caption = format_county_html(sites, all_sites)
+    if user_id is not None:
+        try:
+            await asyncio.to_thread(set_last_county, user_id, county_name)
+        except RuntimeError:
+            set_last_county(user_id, county_name)
+    caption = format_county_html_v2(sites, all_sites)
     buf = await asyncio.to_thread(make_comparison_chart, sites, all_sites)
-    buttons = county_action_buttons(county_name, user_id)
+    buttons = county_action_buttons_v2(county_name, user_id)
     await _reply_photo_safe(target_msg, buf, caption, reply_markup=buttons)
 
 
@@ -415,7 +495,7 @@ async def send_compare(target_msg, user_id: int | None, name_a: str, name_b: str
     ca, cb = sites_a[0]["county"], sites_b[0]["county"]
     _track_query(user_id, counties=[ca, cb])
     buf = await asyncio.to_thread(make_compare_chart, sites_a, sites_b)
-    caption = format_compare_html(sites_a, sites_b)
+    caption = format_compare_html_v2(sites_a, sites_b)
     await _reply_photo_safe(
         target_msg,
         buf,
@@ -427,7 +507,7 @@ async def send_compare(target_msg, user_id: int | None, name_a: str, name_b: str
             ],
             [
                 InlineKeyboardButton("再比一組縣市", callback_data="pk_pick1"),
-                InlineKeyboardButton("主選單", callback_data="menu"),
+                InlineKeyboardButton("🏠 主選單", callback_data="menu"),
             ],
         ]),
     )
@@ -445,13 +525,13 @@ async def send_rank(target_msg, user_id: int | None = None):
     await _reply_photo_safe(
         target_msg,
         buf,
-        format_rank_html(all_sites),
+        format_rank_html_v2(all_sites),
         reply_markup=InlineKeyboardMarkup([
             [
                 InlineKeyboardButton("全臺 22 縣市總覽", callback_data="overview"),
                 InlineKeyboardButton("重新整理", callback_data="rank"),
             ],
-            [InlineKeyboardButton("主選單", callback_data="menu")],
+            [InlineKeyboardButton("🏠 主選單", callback_data="menu")],
         ]),
     )
 
@@ -468,13 +548,13 @@ async def send_overview(target_msg, user_id: int | None = None):
     await _reply_photo_safe(
         target_msg,
         buf,
-        format_overview_html(all_sites),
+        format_overview_html_v2(all_sites),
         reply_markup=InlineKeyboardMarkup([
             [
                 InlineKeyboardButton("紅黑榜 Top 5", callback_data="rank"),
                 InlineKeyboardButton("重新整理", callback_data="overview"),
             ],
-            [InlineKeyboardButton("主選單", callback_data="menu")],
+            [InlineKeyboardButton("🏠 主選單", callback_data="menu")],
         ]),
     )
 
@@ -492,7 +572,7 @@ async def send_pollutant(
             all_sites = await asyncio.to_thread(fetch_all)
             station = next((s for s in all_sites if s["sitename"] == station_name), None)
             if not station:
-                await target_msg.reply_text("找不到該測站，請重新選擇。", reply_markup=pollutant_region_inline(pol_key))
+                await target_msg.reply_text("找不到該測站，請重新選擇。", reply_markup=pollutant_region_inline_v2(pol_key))
                 return
             county_sites = None
             county_name = station["county"]
@@ -500,7 +580,7 @@ async def send_pollutant(
         elif county_query:
             county_sites, all_sites = await asyncio.to_thread(query_with_all, county_query)
             if not county_sites:
-                await target_msg.reply_text("找不到該縣市，請重新選擇。", reply_markup=pollutant_region_inline(pol_key))
+                await target_msg.reply_text("找不到該縣市，請重新選擇。", reply_markup=pollutant_region_inline_v2(pol_key))
                 return
             if len(county_sites) == 1:
                 station = county_sites[0]
@@ -522,12 +602,12 @@ async def send_pollutant(
         return
 
     buf = await asyncio.to_thread(make_pollutant_chart, pol_key, all_sites, county_sites, station)
-    caption = format_pollutant_html(pol_key, all_sites, county_sites, station)
+    caption = format_pollutant_html_v2(pol_key, all_sites, county_sites, station)
     await _reply_photo_safe(
         target_msg,
         buf,
         caption,
-        reply_markup=pollutant_menu_inline(county=county_name, station_name=station_name, active_key=pol_key),
+        reply_markup=pollutant_menu_inline_v2(county=county_name, station_name=station_name, active_key=pol_key),
     )
 
 
@@ -538,7 +618,7 @@ async def send_favorites(target_msg, user_id: int):
             "<b>尚未加入任何關注縣市</b>\n"
             "先查詢一個縣市，再點選卡片下方的「加入關注」，之後就能一鍵總覽。",
             parse_mode=ParseMode.HTML,
-            reply_markup=main_menu_inline(),
+            reply_markup=main_menu_inline_v2(user_id),
         )
         return
     try:
@@ -553,15 +633,41 @@ async def send_favorites(target_msg, user_id: int):
     ]
     if len(favs) >= 2:
         rows.append([InlineKeyboardButton(f"對比：{favs[0]} vs {favs[1]}", callback_data=f"pk:{favs[0]}|{favs[1]}")])
-    rows.append([InlineKeyboardButton("主選單", callback_data="menu")])
+    rows.append([InlineKeyboardButton("🏠 主選單", callback_data="menu")])
     await target_msg.reply_text(
-        format_favorites_html(favs, all_sites) + _stale_banner(),
+        format_favorites_html_v2(favs, all_sites) + _stale_banner(),
         parse_mode=ParseMode.HTML,
         reply_markup=InlineKeyboardMarkup(rows),
     )
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if USE_NEW_UI:
+        home = await asyncio.to_thread(get_home_county, user_id)
+        if home is None:
+            welcome = (
+                "<b>臺灣即時空氣品質查詢</b>\n"
+                "直接輸入縣市或測站名稱（如 <code>台中</code>、<code>埔里</code>），"
+                "或傳送定位找附近測站，也能從下方選單操作。\n\n"
+                "<i>不紀錄姓名、帳號與對話內容，定位僅即時計算距離（詳見 /privacy）。</i>"
+            )
+            await update.message.reply_text(welcome, parse_mode=ParseMode.HTML, reply_markup=quick_reply_keyboard_v2(user_id))
+            await update.message.reply_text(
+                _crumb("設定常用縣市", 1, 2, "主選單 › 設定常用縣市")
+                + "第一次使用，先選一個最常查詢的縣市，之後主選單會優先顯示它（也可以先跳過）：",
+                parse_mode=ParseMode.HTML,
+                reply_markup=home_region_inline(),
+            )
+            return
+        welcome = (
+            f"<b>臺灣即時空氣品質查詢</b>\n"
+            f"歡迎回來！常用縣市是 <b>{html.escape(home)}</b>，直接點下方快捷鍵或輸入縣市、測站名稱查詢。\n\n"
+            "<i>不紀錄姓名、帳號與對話內容，定位僅即時計算距離（詳見 /privacy）。</i>"
+        )
+        await update.message.reply_text(welcome, parse_mode=ParseMode.HTML, reply_markup=quick_reply_keyboard_v2(user_id))
+        await update.message.reply_text("請選擇功能或區域：", reply_markup=main_menu_inline_v2(user_id))
+        return
     welcome = (
         "<b>臺灣即時空氣品質查詢</b>\n"
         "直接輸入縣市或測站名稱（如 <code>台中</code>、<code>埔里</code>），"
@@ -573,6 +679,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
     text = (
         "<b>可用指令與查詢方式</b>\n"
         "<blockquote>"
@@ -592,7 +699,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "</blockquote>"
         "資料來源：環境部開放資料 <code>aqx_p_432</code>（每小時更新）。"
     )
-    await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=main_menu_inline())
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=main_menu_inline_v2(user_id))
 
 
 async def guide_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -601,7 +708,7 @@ async def guide_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         _format_guide_html("aqi"),
         parse_mode=ParseMode.HTML,
-        reply_markup=guide_tabs_inline("aqi"),
+        reply_markup=guide_tabs_inline_v2("aqi"),
     )
 
 
@@ -613,7 +720,7 @@ async def notify_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         _format_notify_list_html(user_id),
         parse_mode=ParseMode.HTML,
-        reply_markup=notify_list_inline(user_id),
+        reply_markup=notify_list_inline_v2(user_id),
     )
 
 
@@ -631,7 +738,7 @@ async def alert_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(
                 f"AQI 閾值格式不正確，請輸入 {MIN_ALERT_THRESHOLD}~{MAX_ALERT_THRESHOLD} 的整數，例如：<code>/alert 臺中 101</code> 或 <code>/alert 西屯 120</code>",
                 parse_mode=ParseMode.HTML,
-                reply_markup=alert_list_inline(user_id),
+                reply_markup=alert_list_inline_v2(user_id),
             )
             return
         all_sites = await asyncio.to_thread(fetch_all)
@@ -641,7 +748,7 @@ async def alert_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(
                 f"{msg_txt}\n\n" + _format_alert_list_html(user_id),
                 parse_mode=ParseMode.HTML,
-                reply_markup=alert_list_inline(user_id),
+                reply_markup=alert_list_inline_v2(user_id),
             )
             return
         if candidates:
@@ -667,13 +774,13 @@ async def alert_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             f"找不到縣市或測站「<b>{html.escape(raw_target)}</b>」，請改用下方互動選單選擇：",
             parse_mode=ParseMode.HTML,
-            reply_markup=alert_list_inline(user_id),
+            reply_markup=alert_list_inline_v2(user_id),
         )
         return
     await update.message.reply_text(
         _format_alert_list_html(user_id),
         parse_mode=ParseMode.HTML,
-        reply_markup=alert_list_inline(user_id),
+        reply_markup=alert_list_inline_v2(user_id),
     )
 
 
@@ -691,12 +798,12 @@ async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("進入連續對話", callback_data="ai:open")],
-                [InlineKeyboardButton("回主選單", callback_data="menu")],
+                [InlineKeyboardButton("🏠 回主選單", callback_data="menu")],
             ]),
         )
         return
     question = parts[1].strip()
-    markup = ai_chat_inline() if user_id in _ai_chat_users else InlineKeyboardMarkup(
+    markup = ai_chat_inline_v2() if user_id in _ai_chat_users else InlineKeyboardMarkup(
         [[InlineKeyboardButton("進入連續對話", callback_data="ai:open")]]
     )
     await _reply_ai(update.message, user_id, question, markup)
@@ -759,7 +866,7 @@ async def chat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await asyncio.to_thread(set_ai_chat_mode, user_id, False)
         await update.message.reply_text(
             "已結束連續對話，現在直接輸入縣市或測站名稱即可查詢空品。",
-            reply_markup=main_menu_inline(),
+            reply_markup=main_menu_inline_v2(user_id),
         )
         return
     if not is_llm_enabled():
@@ -769,11 +876,12 @@ async def chat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await asyncio.to_thread(set_ai_chat_mode, user_id, True)
     await update.message.reply_text(
         "已進入連續對話模式，直接打字即可提問（隨時可點下方按鈕結束）：",
-        reply_markup=ai_chat_inline(),
+        reply_markup=ai_chat_inline_v2(),
     )
 
 
 async def privacy_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
     text = (
         "<b>隱私權與資料安全說明</b>\n"
         "<blockquote>"
@@ -784,7 +892,7 @@ async def privacy_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "</blockquote>"
         "原始碼儲存庫：https://github.com/Vito0809/tw-aqi-bot"
     )
-    await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=main_menu_inline())
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=main_menu_inline_v2(user_id))
 
 
 async def rank_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -810,9 +918,9 @@ async def compare_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if not context.args:
         await update.message.reply_text(
-            "<b>雙城空品對比（步驟 1/2）</b>\n請選擇第 1 個縣市所在區域，或點選常用組合：",
+            _crumb("雙城空品對比", 1, 2, "主選單 › 雙城對比 › 選第 1 個縣市") + "請選擇第 1 個縣市所在區域，或點選常用組合：",
             parse_mode=ParseMode.HTML,
-            reply_markup=pk_step1_inline(),
+            reply_markup=pk_step1_inline_v2(),
         )
         return
     if len(context.args) == 1:
@@ -824,14 +932,14 @@ async def compare_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not sites:
             await update.message.reply_text(
                 "找不到這個縣市，請從下方選單選擇第 1 個縣市：",
-                reply_markup=pk_step1_inline(),
+                reply_markup=pk_step1_inline_v2(),
             )
             return
         city1 = sites[0]["county"]
         await update.message.reply_text(
-            f"<b>雙城空品對比（步驟 2/2）</b>\n已選第 1 個縣市：<b>{city1}</b>\n請選擇要對比的第 2 個縣市：",
+            _crumb("雙城空品對比", 2, 2, "主選單 › 雙城對比 › 選第 2 個縣市") + f"已選第 1 個縣市：<b>{city1}</b>\n請選擇要對比的第 2 個縣市：",
             parse_mode=ParseMode.HTML,
-            reply_markup=pk_step2_inline(city1),
+            reply_markup=pk_step2_inline_v2(city1),
         )
         return
     await send_compare(update.message, update.effective_user.id, context.args[0], context.args[1])
@@ -842,16 +950,16 @@ async def pollutant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if not context.args:
         await update.message.reply_text(
-            "<b>依污染物即時監測（步驟 1/3）</b>\n請選擇要查看的污染物：",
+            _crumb("依污染物即時監測", 1, 3, "主選單 › 污染物查詢 › 選污染物") + "請選擇要查看的污染物：",
             parse_mode=ParseMode.HTML,
-            reply_markup=pollutant_menu_inline(),
+            reply_markup=pollutant_menu_inline_v2(),
         )
         return
     pol_key = normalize_pollutant(context.args[0])
     if not pol_key:
         await update.message.reply_text(
             "找不到該污染物，請從下方選擇：",
-            reply_markup=pollutant_menu_inline(),
+            reply_markup=pollutant_menu_inline_v2(),
         )
         return
     if len(context.args) >= 2:
@@ -859,9 +967,9 @@ async def pollutant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     meta = POLLUTANTS[pol_key]
     await update.message.reply_text(
-        f"<b>依污染物即時監測（步驟 2/3）</b>\n已選污染物：<b>{meta['name']}</b>\n請選擇查詢區域或縣市：",
+        _crumb("依污染物即時監測", 2, 3, "主選單 › 污染物查詢 › 選區域") + f"已選污染物：<b>{meta['name']}</b>\n請選擇查詢區域或縣市：",
         parse_mode=ParseMode.HTML,
-        reply_markup=pollutant_region_inline(pol_key),
+        reply_markup=pollutant_region_inline_v2(pol_key),
     )
 
 
@@ -914,7 +1022,7 @@ async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _track_query(user_id, county=top_station["county"])
         buf = await asyncio.to_thread(make_pollutant_chart, pending_pol, all_sites, None, top_station)
         dist_note = f"\n距離最近：<b>{top_station['sitename']}</b>（約 {top_station['distance_km']} km）"
-        caption = format_pollutant_html(pending_pol, all_sites, None, top_station) + dist_note
+        caption = format_pollutant_html_v2(pending_pol, all_sites, None, top_station) + dist_note
         near_row = [
             InlineKeyboardButton(
                 f"{s['sitename']} ({s['distance_km']}km)",
@@ -922,7 +1030,7 @@ async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             for s in nearest
         ]
-        base_kb = pollutant_menu_inline(
+        base_kb = pollutant_menu_inline_v2(
             county=top_station["county"],
             station_name=top_station["sitename"],
             active_key=pending_pol,
@@ -932,12 +1040,17 @@ async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     _track_query(user_id, county=nearest[0]["county"] if nearest else None)
+    if nearest and user_id is not None:
+        try:
+            await asyncio.to_thread(set_last_county, user_id, nearest[0]["county"])
+        except RuntimeError:
+            set_last_county(user_id, nearest[0]["county"])
     buf = await asyncio.to_thread(make_comparison_chart, nearest, all_sites, "離你最近的 3 座環境部測站空品對比")
     await _reply_photo_safe(
         update.message,
         buf,
-        format_nearest_html(nearest),
-        reply_markup=county_action_buttons(nearest[0]["county"], user_id),
+        format_nearest_html_v2(nearest),
+        reply_markup=county_action_buttons_v2(nearest[0]["county"], user_id),
     )
 
 
@@ -959,15 +1072,55 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         added, _ = await asyncio.to_thread(toggle_favorite, user_id, county)
         await q.answer(f"已加入關注：{county}" if added else f"已取消關注：{county}", show_alert=False)
         try:
-            await q.edit_message_reply_markup(reply_markup=county_action_buttons(county, user_id))
+            await q.edit_message_reply_markup(reply_markup=county_action_buttons_v2(county, user_id))
         except Exception:
             pass
         return
 
-    await q.answer()
+    _loading = (
+        "正在取得最新空品…"
+        if data in ("rank", "overview")
+        or data.startswith(("county:", "refresh:", "pk:", "pol_s:", "pol_c:", "pol_all:"))
+        else None
+    )
+    try:
+        await q.answer(_loading) if _loading else await q.answer()
+    except BadRequest as exc:
+        if "query is too old" in str(exc).lower():
+            await q.message.reply_text(_expired_button_notice(), reply_markup=main_menu_inline_v2(user_id))
+            return
 
     if data == "menu":
-        await q.message.reply_text("請選擇功能或區域：", reply_markup=main_menu_inline())
+        await q.message.reply_text("請選擇功能或區域：", reply_markup=main_menu_inline_v2(user_id))
+    elif data.startswith("home:"):
+        parts = data.split(":", 2)
+        act = parts[1]
+        arg = parts[2] if len(parts) > 2 else ""
+        if act == "new":
+            await _edit_or_reply(
+                q.message,
+                _crumb("設定常用縣市", 1, 2, "主選單 › 設定常用縣市") + "請選擇你最常查詢的區域：",
+                home_region_inline(),
+            )
+        elif act == "r" and arg in REGIONS:
+            rname, _ = REGIONS[arg]
+            await _edit_or_reply(
+                q.message,
+                _crumb("設定常用縣市", 1, 2, "主選單 › 設定常用縣市") + f"{rname} — 請選擇縣市：",
+                home_counties_inline(arg),
+            )
+        elif act == "c":
+            await asyncio.to_thread(set_home_county, user_id, arg)
+            await q.message.reply_text(
+                f"已設定常用縣市：<b>{html.escape(arg)}</b>，之後會優先顯示在主選單與快捷鍵盤。",
+                parse_mode=ParseMode.HTML,
+                reply_markup=main_menu_inline_v2(user_id),
+            )
+        elif act == "skip":
+            await q.message.reply_text(
+                "好的，之後隨時可以從主選單設定常用縣市：",
+                reply_markup=main_menu_inline_v2(user_id),
+            )
     elif data == "rank":
         await send_rank(q.message, user_id)
     elif data == "overview":
@@ -976,7 +1129,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         tab = data.split(":", 1)[1]
         if tab not in ("aqi", "pollutants", "tips"):
             tab = "aqi"
-        await _edit_or_reply(q.message, _format_guide_html(tab), guide_tabs_inline(tab))
+        await _edit_or_reply(q.message, _format_guide_html(tab), guide_tabs_inline_v2(tab))
     elif data.startswith("ai:"):
         act = data.split(":", 1)[1]
         if act == "open":
@@ -987,36 +1140,36 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await asyncio.to_thread(set_ai_chat_mode, user_id, True)
             await q.message.reply_text(
                 "已進入連續對話模式，直接打字即可提問（隨時可點下方按鈕結束）：",
-                reply_markup=ai_chat_inline(),
+                reply_markup=ai_chat_inline_v2(),
             )
         elif act == "clear":
             clear_history(user_id)
-            await q.message.reply_text("已清除這次的對話紀錄。", reply_markup=ai_chat_inline())
+            await q.message.reply_text("已清除這次的對話紀錄。", reply_markup=ai_chat_inline_v2())
         elif act == "exit":
             _ai_chat_users.discard(user_id)
             await asyncio.to_thread(set_ai_chat_mode, user_id, False)
-            await q.message.reply_text("已結束連續對話，回到空品查詢。", reply_markup=main_menu_inline())
+            await q.message.reply_text("已結束連續對話，回到空品查詢。", reply_markup=main_menu_inline_v2(user_id))
     elif data.startswith("ntf:"):
         parts = data.split(":", 2)
         act = parts[1]
         arg = parts[2] if len(parts) > 2 else ""
         if act == "list":
             _notify_drafts.pop(user_id, None)
-            await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+            await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline_v2(user_id))
         elif act == "new":
             _notify_drafts[user_id] = {"county": None, "days": {0, 1, 2, 3, 4}, "awaiting_time": False}
             _touch_temp_state("ntf", user_id)
             await _edit_or_reply(
                 q.message,
-                "<b>新增定時通知（步驟 1/3）</b>\n請選擇要追蹤的區域或縣市：",
-                notify_region_inline(),
+                _crumb("新增定時通知", 1, 3, "主選單 › 定時通知 › 選縣市") + "請選擇要追蹤的區域或縣市：",
+                notify_region_inline_v2(),
             )
         elif act == "r" and arg in REGIONS:
             rname, _ = REGIONS[arg]
             await _edit_or_reply(
                 q.message,
-                f"<b>新增定時通知（步驟 1/3）</b>\n{rname} — 請選擇縣市：",
-                notify_counties_inline(arg),
+                _crumb("新增定時通知", 1, 3, "主選單 › 定時通知 › 選縣市") + f"{rname} — 請選擇縣市：",
+                notify_counties_inline_v2(arg),
             )
         elif act == "c":
             draft = _notify_drafts.setdefault(user_id, {"county": arg, "days": {0, 1, 2, 3, 4}, "awaiting_time": False})
@@ -1024,13 +1177,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             draft["awaiting_time"] = False
             await _edit_or_reply(
                 q.message,
-                f"<b>新增定時通知（步驟 2/3）</b>\n已選縣市：<b>{html.escape(arg)}</b>\n請勾選每週通知日（目前：{format_days_label(list(draft['days']))}）：",
-                notify_days_inline(draft["days"]),
+                _crumb("新增定時通知", 2, 3, "主選單 › 定時通知 › 選星期") + f"已選縣市：<b>{html.escape(arg)}</b>\n請勾選每週通知日（目前：{format_days_label(list(draft['days']))}）：",
+                notify_days_inline_v2(draft["days"]),
             )
         elif act == "d" and arg.isdigit():
             draft = _notify_drafts.get(user_id)
             if not draft or not draft.get("county"):
-                await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+                await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline_v2(user_id))
                 return
             d_idx = int(arg)
             if d_idx in draft["days"]:
@@ -1039,13 +1192,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 draft["days"].add(d_idx)
             await _edit_or_reply(
                 q.message,
-                f"<b>新增定時通知（步驟 2/3）</b>\n已選縣市：<b>{html.escape(draft['county'])}</b>\n請勾選每週通知日（目前：{format_days_label(list(draft['days']))}）：",
-                notify_days_inline(draft["days"]),
+                _crumb("新增定時通知", 2, 3, "主選單 › 定時通知 › 選星期") + f"已選縣市：<b>{html.escape(draft['county'])}</b>\n請勾選每週通知日（目前：{format_days_label(list(draft['days']))}）：",
+                notify_days_inline_v2(draft["days"]),
             )
         elif act == "preset":
             draft = _notify_drafts.get(user_id)
             if not draft or not draft.get("county"):
-                await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+                await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline_v2(user_id))
                 return
             if arg == "wd":
                 draft["days"] = {0, 1, 2, 3, 4}
@@ -1055,8 +1208,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 draft["days"] = {5, 6}
             await _edit_or_reply(
                 q.message,
-                f"<b>新增定時通知（步驟 2/3）</b>\n已選縣市：<b>{html.escape(draft['county'])}</b>\n請勾選每週通知日（目前：{format_days_label(list(draft['days']))}）：",
-                notify_days_inline(draft["days"]),
+                _crumb("新增定時通知", 2, 3, "主選單 › 定時通知 › 選星期") + f"已選縣市：<b>{html.escape(draft['county'])}</b>\n請勾選每週通知日（目前：{format_days_label(list(draft['days']))}）：",
+                notify_days_inline_v2(draft["days"]),
             )
         elif act == "next_time":
             draft = _notify_drafts.get(user_id)
@@ -1065,13 +1218,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             await _edit_or_reply(
                 q.message,
-                f"<b>新增定時通知（步驟 3/3）</b>\n縣市：<b>{html.escape(draft['county'])}</b>｜{format_days_label(list(draft['days']))}\n請選擇通知時間（臺灣時間 UTC+8）：",
-                notify_time_inline(),
+                _crumb("新增定時通知", 3, 3, "主選單 › 定時通知 › 選時間") + f"縣市：<b>{html.escape(draft['county'])}</b>｜{format_days_label(list(draft['days']))}\n請選擇通知時間（臺灣時間 UTC+8）：",
+                notify_time_inline_v2(),
             )
         elif act == "custom_time":
             draft = _notify_drafts.get(user_id)
             if not draft or not draft.get("county"):
-                await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+                await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline_v2(user_id))
                 return
             draft["awaiting_time"] = True
             await q.message.reply_text(
@@ -1081,24 +1234,24 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif act == "t":
             draft = _notify_drafts.pop(user_id, None)
             if not draft or not draft.get("county"):
-                await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+                await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline_v2(user_id))
                 return
             ok, msg_txt, _ = await asyncio.to_thread(add_schedule, user_id, draft["county"], list(draft["days"]), arg)
             prefix = f"{msg_txt}\n\n"
-            await _edit_or_reply(q.message, prefix + _format_notify_list_html(user_id), notify_list_inline(user_id))
+            await _edit_or_reply(q.message, prefix + _format_notify_list_html(user_id), notify_list_inline_v2(user_id))
         elif act == "tog":
             await asyncio.to_thread(toggle_schedule, user_id, arg)
-            await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+            await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline_v2(user_id))
         elif act == "del":
             await asyncio.to_thread(delete_schedule, user_id, arg)
-            await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline(user_id))
+            await _edit_or_reply(q.message, _format_notify_list_html(user_id), notify_list_inline_v2(user_id))
     elif data.startswith("alt:"):
         parts = data.split(":", 2)
         act = parts[1]
         arg = parts[2] if len(parts) > 2 else ""
         if act == "list":
             _alert_drafts.pop(user_id, None)
-            await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline(user_id))
+            await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline_v2(user_id))
         elif act == "new_c":
             _alert_drafts[user_id] = {
                 "target_type": "county",
@@ -1109,8 +1262,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _touch_temp_state("alt", user_id)
             await _edit_or_reply(
                 q.message,
-                "<b>新增縣市空品預警（步驟 1/2）</b>\n請選擇要監控的區域或縣市：",
-                alert_region_inline("county"),
+                _crumb("新增縣市空品預警", 1, 2, "主選單 › 空品預警 › 選縣市") + "請選擇要監控的區域或縣市：",
+                alert_region_inline_v2("county"),
             )
         elif act == "new_s":
             _alert_drafts[user_id] = {
@@ -1122,8 +1275,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _touch_temp_state("alt", user_id)
             await _edit_or_reply(
                 q.message,
-                "<b>新增測站空品預警（步驟 1/2）</b>\n請選擇區域以挑選測站，或直接輸入測站名稱：",
-                alert_region_inline("station"),
+                _crumb("新增測站空品預警", 1, 2, "主選單 › 空品預警 › 選測站") + "請選擇區域以挑選測站，或直接輸入測站名稱：",
+                alert_region_inline_v2("station"),
             )
         elif act == "type_s":
             _alert_drafts[user_id] = {
@@ -1141,15 +1294,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             rname, _ = REGIONS[arg]
             await _edit_or_reply(
                 q.message,
-                f"<b>新增縣市空品預警（步驟 1/2）</b>\n{rname} — 請選擇縣市：",
-                alert_counties_inline(arg, "county"),
+                _crumb("新增縣市空品預警", 1, 2, "主選單 › 空品預警 › 選縣市") + f"{rname} — 請選擇縣市：",
+                alert_counties_inline_v2(arg, "county"),
             )
         elif act == "sr" and arg in REGIONS:
             rname, _ = REGIONS[arg]
             await _edit_or_reply(
                 q.message,
-                f"<b>新增測站空品預警（步驟 1/2）</b>\n{rname} — 請先選擇縣市以列出測站：",
-                alert_counties_inline(arg, "station"),
+                _crumb("新增測站空品預警", 1, 2, "主選單 › 空品預警 › 選測站") + f"{rname} — 請先選擇縣市以列出測站：",
+                alert_counties_inline_v2(arg, "station"),
             )
         elif act == "sc":
             all_sites = await asyncio.to_thread(fetch_all)
@@ -1158,13 +1311,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await _edit_or_reply(
                     q.message,
                     f"暫時無法取得 <b>{html.escape(arg)}</b> 測站清單，請稍後再試或改用輸入測站名稱。",
-                    alert_region_inline("station"),
+                    alert_region_inline_v2("station"),
                 )
                 return
             await _edit_or_reply(
                 q.message,
-                f"<b>新增測站空品預警（步驟 1/2）</b>\n已選縣市：<b>{html.escape(arg)}</b>，請選擇測站：",
-                alert_stations_inline(arg, county_sites),
+                _crumb("新增測站空品預警", 1, 2, "主選單 › 空品預警 › 選測站") + f"已選縣市：<b>{html.escape(arg)}</b>，請選擇測站：",
+                alert_stations_inline_v2(arg, county_sites),
             )
         elif act == "c":
             _alert_drafts[user_id] = {
@@ -1176,10 +1329,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _touch_temp_state("alt", user_id)
             await _edit_or_reply(
                 q.message,
-                f"<b>新增縣市空品預警（步驟 2/2）</b>\n"
-                f"監控縣市：<b>{html.escape(arg)}</b>（以縣市內最高測站 AQI 判斷）\n"
+                _crumb("新增縣市空品預警", 2, 2, "主選單 › 空品預警 › 選門檻")
+                + f"監控縣市：<b>{html.escape(arg)}</b>（以縣市內最高測站 AQI 判斷）\n"
                 f"請選擇觸發通知的 AQI 門檻，或點選自行輸入任意數值（{MIN_ALERT_THRESHOLD}~{MAX_ALERT_THRESHOLD}）：",
-                alert_threshold_inline(),
+                alert_threshold_inline_v2(),
             )
         elif act == "s":
             prev = _alert_drafts.get(user_id) or {}
@@ -1190,7 +1343,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await _edit_or_reply(
                     q.message,
                     f"{msg_txt}\n\n" + _format_alert_list_html(user_id),
-                    alert_list_inline(user_id),
+                    alert_list_inline_v2(user_id),
                 )
                 return
             _alert_drafts[user_id] = {
@@ -1202,15 +1355,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _touch_temp_state("alt", user_id)
             await _edit_or_reply(
                 q.message,
-                f"<b>新增測站空品預警（步驟 2/2）</b>\n"
-                f"監控測站：<b>{html.escape(arg)}</b>\n"
+                _crumb("新增測站空品預警", 2, 2, "主選單 › 空品預警 › 選門檻")
+                + f"監控測站：<b>{html.escape(arg)}</b>\n"
                 f"請選擇觸發通知的 AQI 門檻，或點選自行輸入任意數值（{MIN_ALERT_THRESHOLD}~{MAX_ALERT_THRESHOLD}）：",
-                alert_threshold_inline(),
+                alert_threshold_inline_v2(),
             )
         elif act == "custom_th":
             draft = _alert_drafts.get(user_id)
             if not draft or not draft.get("target"):
-                await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline(user_id))
+                await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline_v2(user_id))
                 return
             draft["awaiting_threshold"] = True
             _touch_temp_state("alt", user_id)
@@ -1223,11 +1376,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif act == "th":
             draft = _alert_drafts.pop(user_id, None)
             if not draft or not draft.get("target"):
-                await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline(user_id))
+                await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline_v2(user_id))
                 return
             val = parse_threshold_int(arg)
             if val is None:
-                await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline(user_id))
+                await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline_v2(user_id))
                 return
             _, msg_txt, _ = await asyncio.to_thread(
                 add_alert, user_id, str(draft.get("target_type", "county")), str(draft["target"]), val
@@ -1235,19 +1388,19 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _edit_or_reply(
                 q.message,
                 f"{msg_txt}\n\n" + _format_alert_list_html(user_id),
-                alert_list_inline(user_id),
+                alert_list_inline_v2(user_id),
             )
         elif act == "tog":
             await asyncio.to_thread(toggle_alert, user_id, arg)
-            await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline(user_id))
+            await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline_v2(user_id))
         elif act == "del":
             await asyncio.to_thread(delete_alert, user_id, arg)
-            await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline(user_id))
+            await _edit_or_reply(q.message, _format_alert_list_html(user_id), alert_list_inline_v2(user_id))
     elif data == "pol_menu":
         await _edit_or_reply(
             q.message,
-            "<b>依污染物即時監測（步驟 1/3）</b>\n請選擇要查看的污染物：",
-            pollutant_menu_inline(),
+            _crumb("依污染物即時監測", 1, 3, "主選單 › 污染物查詢 › 選污染物") + "請選擇要查看的污染物：",
+            pollutant_menu_inline_v2(),
         )
     elif data.startswith("pol_loc:"):
         pol_key = data.split(":", 1)[1]
@@ -1255,8 +1408,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             meta = POLLUTANTS[pol_key]
             await _edit_or_reply(
                 q.message,
-                f"<b>依污染物即時監測（步驟 2/3）</b>\n已選污染物：<b>{meta['name']}</b>\n請選擇區域／縣市，或傳送定位查詢最近測站：",
-                pollutant_region_inline(pol_key),
+                _crumb("依污染物即時監測", 2, 3, "主選單 › 污染物查詢 › 選區域") + f"已選污染物：<b>{meta['name']}</b>\n請選擇區域／縣市，或傳送定位查詢最近測站：",
+                pollutant_region_inline_v2(pol_key),
             )
     elif data.startswith("pol_gps:"):
         pol_key = data.split(":", 1)[1]
@@ -1267,7 +1420,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text(
                 f"<b>已鎖定污染物：{meta['name']}</b>\n請點選下方「傳送定位找最近測站」按鈕（或透過附件傳送位置），系統將自動找出最近的 3 座測站並顯示該污染物數據。",
                 parse_mode=ParseMode.HTML,
-                reply_markup=quick_reply_keyboard(),
+                reply_markup=quick_reply_keyboard_v2(user_id),
             )
     elif data.startswith("pol_r:"):
         pol_key, rkey = data.split(":", 1)[1].split("|", 1)
@@ -1276,8 +1429,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             rname, _ = REGIONS[rkey]
             await _edit_or_reply(
                 q.message,
-                f"<b>依污染物即時監測（步驟 2/3）</b>\n已選污染物：<b>{meta['name']}</b>\n{rname} — 請選擇縣市：",
-                pollutant_counties_inline(pol_key, rkey),
+                _crumb("依污染物即時監測", 2, 3, "主選單 › 污染物查詢 › 選縣市") + f"已選污染物：<b>{meta['name']}</b>\n{rname} — 請選擇縣市：",
+                pollutant_counties_inline_v2(pol_key, rkey),
             )
     elif data.startswith("pol_cmenu:"):
         pol_key, county = data.split(":", 1)[1].split("|", 1)
@@ -1297,8 +1450,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             station_names = [s["sitename"] for s in county_sites]
             await _edit_or_reply(
                 q.message,
-                f"<b>依污染物即時監測（步驟 3/3）</b>\n已選：<b>{county}</b>｜<b>{meta['name']}</b>\n請選擇單一測站，或查看全縣市測站對比：",
-                pollutant_stations_inline(pol_key, county, station_names),
+                _crumb("依污染物即時監測", 3, 3, "主選單 › 污染物查詢 › 選測站") + f"已選：<b>{county}</b>｜<b>{meta['name']}</b>\n請選擇單一測站，或查看全縣市測站對比：",
+                pollutant_stations_inline_v2(pol_key, county, station_names),
             )
     elif data.startswith("pol_s:"):
         pol_key, station_name = data.split(":", 1)[1].split("|", 1)
@@ -1317,31 +1470,31 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "pk_pick1":
         await _edit_or_reply(
             q.message,
-            "<b>雙城空品對比（步驟 1/2）</b>\n請選擇第 1 個縣市所在區域，或點選常用組合：",
-            pk_step1_inline(),
+            _crumb("雙城空品對比", 1, 2, "主選單 › 雙城對比 › 選第 1 個縣市") + "請選擇第 1 個縣市所在區域，或點選常用組合：",
+            pk_step1_inline_v2(),
         )
     elif data.startswith("pk_r1:"):
         rkey = data.split(":", 1)[1]
         rname, _ = REGIONS[rkey]
         await _edit_or_reply(
             q.message,
-            f"<b>雙城空品對比（步驟 1/2）</b>\n{rname} — 請選擇第 1 個縣市：",
-            pk_region1_inline(rkey),
+            _crumb("雙城空品對比", 1, 2, "主選單 › 雙城對比 › 選第 1 個縣市") + f"{rname} — 請選擇第 1 個縣市：",
+            pk_region1_inline_v2(rkey),
         )
     elif data.startswith("pk_pick2:"):
         city1 = data.split(":", 1)[1]
         await _edit_or_reply(
             q.message,
-            f"<b>雙城空品對比（步驟 2/2）</b>\n已選第 1 個縣市：<b>{city1}</b>\n請選擇要對比的第 2 個縣市：",
-            pk_step2_inline(city1),
+            _crumb("雙城空品對比", 2, 2, "主選單 › 雙城對比 › 選第 2 個縣市") + f"已選第 1 個縣市：<b>{city1}</b>\n請選擇要對比的第 2 個縣市：",
+            pk_step2_inline_v2(city1),
         )
     elif data.startswith("pk_r2:"):
         city1, rkey = data.split(":", 1)[1].split("|", 1)
         rname, _ = REGIONS[rkey]
         await _edit_or_reply(
             q.message,
-            f"<b>雙城空品對比（步驟 2/2）</b>\n已選第 1 個縣市：<b>{city1}</b>\n{rname} — 請選擇第 2 個縣市：",
-            pk_region2_inline(city1, rkey),
+            _crumb("雙城空品對比", 2, 2, "主選單 › 雙城對比 › 選第 2 個縣市") + f"已選第 1 個縣市：<b>{city1}</b>\n{rname} — 請選擇第 2 個縣市：",
+            pk_region2_inline_v2(city1, rkey),
         )
     elif data.startswith("pk:"):
         a, b = data.split(":", 1)[1].split("|", 1)
@@ -1353,7 +1506,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton(c, callback_data=f"county:{c}") for c in counties[i:i + 3]]
             for i in range(0, len(counties), 3)
         ]
-        rows.append([InlineKeyboardButton("返回主選單", callback_data="menu")])
+        rows.append([InlineKeyboardButton("🏠 主選單", callback_data="menu")])
         await q.message.reply_text(
             f"<b>{rname}</b> — 請選擇縣市：",
             parse_mode=ParseMode.HTML,
@@ -1372,7 +1525,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         if sites:
             _track_query(user_id, county=sites[0]["county"])
-            await q.message.reply_text(format_scenario_html(sites) + _stale_banner(), parse_mode=ParseMode.HTML)
+            await q.message.reply_text(
+                format_scenario_html_v2(sites) + _stale_banner(),
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([
+                    [
+                        InlineKeyboardButton(f"查看 {sites[0]['county']} 儀表板", callback_data=f"county:{sites[0]['county']}"),
+                        InlineKeyboardButton("🏠 主選單", callback_data="menu"),
+                    ],
+                ]),
+            )
     elif data.startswith("detail:"):
         county = data.split(":", 1)[1]
         try:
@@ -1384,9 +1546,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             cname = sites[0]["county"]
             _track_query(user_id, county=cname)
             await q.message.reply_text(
-                format_detail_html(sites) + _stale_banner() + "\n\n<b>點選下方按鈕查看本縣市各污染物專項圖表：</b>",
+                format_detail_html_v2(sites) + _stale_banner() + "\n\n<b>點選下方按鈕查看本縣市各污染物專項圖表：</b>",
                 parse_mode=ParseMode.HTML,
-                reply_markup=pollutant_menu_inline(county=cname),
+                reply_markup=pollutant_menu_inline_v2(county=cname),
             )
 
 
@@ -1403,7 +1565,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(
                 "時間格式不正確，請輸入 24 小時制（例：<code>07:15</code> 或 <code>18:30</code>），或點選下方按鈕：",
                 parse_mode=ParseMode.HTML,
-                reply_markup=notify_time_inline(),
+                reply_markup=notify_time_inline_v2(),
             )
             return
         _notify_drafts.pop(user_id, None)
@@ -1412,7 +1574,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             prefix + _format_notify_list_html(user_id),
             parse_mode=ParseMode.HTML,
-            reply_markup=notify_list_inline(user_id),
+            reply_markup=notify_list_inline_v2(user_id),
         )
         return
 
@@ -1425,7 +1587,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(
                 f"找不到名稱包含「<b>{html.escape(text)}</b>」的測站，請重新輸入測站名（例：<code>西屯</code>、<code>板橋</code>）或改用選單：",
                 parse_mode=ParseMode.HTML,
-                reply_markup=alert_region_inline("station"),
+                reply_markup=alert_region_inline_v2("station"),
             )
             return
         if len(matches) == 1:
@@ -1439,7 +1601,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"監控測站：<b>{html.escape(sname)}</b>\n"
                 f"請選擇觸發通知的 AQI 門檻，或點選自行輸入任意數值（{MIN_ALERT_THRESHOLD}~{MAX_ALERT_THRESHOLD}）：",
                 parse_mode=ParseMode.HTML,
-                reply_markup=alert_threshold_inline(),
+                reply_markup=alert_threshold_inline_v2(),
             )
             return
         alert_draft["awaiting_station"] = False
@@ -1461,7 +1623,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(
                 f"數值格式不正確，請輸入 {MIN_ALERT_THRESHOLD}~{MAX_ALERT_THRESHOLD} 的整數（例：<code>85</code>、<code>101</code>），或點選下方預設按鈕：",
                 parse_mode=ParseMode.HTML,
-                reply_markup=alert_threshold_inline(),
+                reply_markup=alert_threshold_inline_v2(),
             )
             return
         _alert_drafts.pop(user_id, None)
@@ -1475,14 +1637,35 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             f"{msg_txt}\n\n" + _format_alert_list_html(user_id),
             parse_mode=ParseMode.HTML,
-            reply_markup=alert_list_inline(user_id),
+            reply_markup=alert_list_inline_v2(user_id),
         )
         return
 
     if user_id in _ai_chat_users:
-        await _reply_ai(update.message, user_id, text, ai_chat_inline())
+        await _reply_ai(update.message, user_id, text, ai_chat_inline_v2())
         return
 
+    if "主選單" in text:
+        await update.message.reply_text("請選擇功能或區域：", reply_markup=main_menu_inline_v2(user_id))
+        return
+    if "問答" in text:
+        if not is_llm_enabled():
+            await update.message.reply_text("目前尚未設定模型金鑰，暫時無法使用對話功能。")
+            return
+        _ai_chat_users.add(user_id)
+        await asyncio.to_thread(set_ai_chat_mode, user_id, True)
+        await update.message.reply_text(
+            "已進入連續對話模式，直接打字即可提問（隨時可點下方按鈕結束）：",
+            reply_markup=ai_chat_inline_v2(),
+        )
+        return
+    if "雙城對比" in text:
+        await update.message.reply_text(
+            _crumb("雙城空品對比", 1, 2, "主選單 › 雙城對比 › 選第 1 個縣市") + "請選擇第 1 個縣市所在區域，或點選常用組合：",
+            parse_mode=ParseMode.HTML,
+            reply_markup=pk_step1_inline_v2(),
+        )
+        return
     if "紅黑榜" in text:
         await send_rank(update.message, user_id)
         return
@@ -1494,9 +1677,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if "污染物" in text:
         await update.message.reply_text(
-            "<b>依污染物即時監測（步驟 1/3）</b>\n請選擇要查看的污染物：",
+            _crumb("依污染物即時監測", 1, 3, "主選單 › 污染物查詢 › 選污染物") + "請選擇要查看的污染物：",
             parse_mode=ParseMode.HTML,
-            reply_markup=pollutant_menu_inline(),
+            reply_markup=pollutant_menu_inline_v2(),
         )
         return
 
@@ -1504,9 +1687,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if pol_key:
         meta = POLLUTANTS[pol_key]
         await update.message.reply_text(
-            f"<b>依污染物即時監測（步驟 2/3）</b>\n已選污染物：<b>{meta['name']}</b>\n請選擇查詢區域或縣市：",
+            _crumb("依污染物即時監測", 2, 3, "主選單 › 污染物查詢 › 選區域") + f"已選污染物：<b>{meta['name']}</b>\n請選擇查詢區域或縣市：",
             parse_mode=ParseMode.HTML,
-            reply_markup=pollutant_region_inline(pol_key),
+            reply_markup=pollutant_region_inline_v2(pol_key),
         )
         return
 
@@ -1530,7 +1713,7 @@ async def _schedule_loop(app: Application):
                     if not sites:
                         continue
                     header = f"<b>定時空品提醒（{format_days_label(sched['days'])} {sched['time']}）</b>\n\n"
-                    body = format_county_html(sites, all_sites)
+                    body = format_county_html_v2(sites, all_sites)
                     try:
                         await app.bot.send_message(
                             chat_id=uid,
@@ -1540,7 +1723,8 @@ async def _schedule_loop(app: Application):
                                 [
                                     InlineKeyboardButton(f"查看 {county} 完整圖表", callback_data=f"county:{county}"),
                                     InlineKeyboardButton("管理通知", callback_data="ntf:list"),
-                                ]
+                                ],
+                                [InlineKeyboardButton("🏠 主選單", callback_data="menu")],
                             ]),
                         )
                     except Forbidden:
@@ -1565,7 +1749,7 @@ async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"<b>無法辨識的指令：</b><code>{html.escape(raw_cmd)}</code>\n"
         f"請輸入 /help 查看可用指令，或直接點下方選單查詢空氣品質：",
         parse_mode=ParseMode.HTML,
-        reply_markup=main_menu_inline(),
+        reply_markup=main_menu_inline_v2(update.effective_user.id),
     )
 
 
@@ -1762,6 +1946,7 @@ async def post_init(app: Application):
         BotCommand("fav", "我的關注縣市即時總覽"),
         BotCommand("guide", "空品 6 級標準與污染物小百科"),
         BotCommand("privacy", "隱私權與資料安全說明"),
+        BotCommand("myid", "查詢自己的 Telegram 數字 ID"),
         BotCommand("help", "查看指令與進階玩法"),
     ])
 

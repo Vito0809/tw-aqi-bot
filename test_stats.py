@@ -922,5 +922,203 @@ class ReliabilityAndAsyncTests(unittest.TestCase):
         self.assertIn("python -m unittest test_stats.py -v", ci_text)
 
 
+class TelegramInterfaceV2Tests(unittest.TestCase):
+    """New interface (v2): menu sections, back/home rows, personalization,
+    dashboard header, shared formatting, command list, expired buttons.
+    Legacy builders/formatters are kept intact (see test_legacy_ui_kept)."""
+
+    def setUp(self):
+        try:
+            import keyboards as kb
+            import aqi_api as api
+            import storage as store
+        except ImportError as exc:
+            self.skipTest(f"missing test dependency: {exc}")
+        self.kb = kb
+        self.api = api
+        self.store = store
+        self.tmp = tempfile.TemporaryDirectory()
+        self.prev_data_dir = os.environ.get("DATA_DIR")
+        os.environ["DATA_DIR"] = self.tmp.name
+
+    def tearDown(self):
+        if self.prev_data_dir is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = self.prev_data_dir
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _callbacks(markup):
+        return [b.callback_data for row in markup.inline_keyboard for b in row]
+
+    @staticmethod
+    def _labels(markup):
+        return [b.text for row in markup.inline_keyboard for b in row]
+
+    def test_legacy_ui_kept_intact(self):
+        kb_src = Path(__file__).with_name("keyboards.py").read_text(encoding="utf-8")
+        api_src = Path(__file__).with_name("aqi_api.py").read_text(encoding="utf-8")
+        for name in ("def main_menu_inline(", "def quick_reply_keyboard(",
+                     "def county_action_buttons(", "def notify_list_inline(",
+                     "def alert_list_inline(", "def pollutant_menu_inline("):
+            self.assertIn(name, kb_src)
+        for name in ("def format_county_html(", "def format_rank_html(",
+                     "def format_overview_html(", "def format_pollutant_html(",
+                     "def format_favorites_html("):
+            self.assertIn(name, api_src)
+
+    def test_main_menu_v2_sections_and_callbacks(self):
+        menu = self.kb.main_menu_inline_v2()
+        cbs = self._callbacks(menu)
+        for cb in ("overview", "rank", "favs", "pk_pick1", "pol_menu",
+                   "guide:aqi", "ntf:list", "alt:list", "ai:open",
+                   "region:north", "region:central", "region:south",
+                   "region:east_island"):
+            self.assertIn(cb, cbs)
+        # Personal quick chips come first when personalization is known.
+        menu2 = self.kb.main_menu_inline_v2(
+            favorites=["高雄市", "臺南市"], home_county="臺中市", last_county="新竹市")
+        first_row = [b.text for b in menu2.inline_keyboard[0]]
+        self.assertTrue(any("臺中市" in t for t in first_row))
+        labels = self._labels(menu2)
+        self.assertTrue(any("高雄市" in t for t in labels))
+        self.assertTrue(any("新竹市" in t for t in labels))
+
+    def test_every_v2_screen_has_home_button(self):
+        # Main menu itself is home, so it carries no home button.
+        screens = [
+            self.kb.notify_list_inline_v2(1),
+            self.kb.notify_region_inline_v2(),
+            self.kb.notify_counties_inline_v2("north"),
+            self.kb.notify_days_inline_v2({0, 1}),
+            self.kb.notify_time_inline_v2(),
+            self.kb.alert_list_inline_v2(1),
+            self.kb.alert_region_inline_v2("county"),
+            self.kb.alert_region_inline_v2("station"),
+            self.kb.alert_counties_inline_v2("south", "county"),
+            self.kb.alert_stations_inline_v2("臺中市", [{"sitename": "西屯"}]),
+            self.kb.alert_threshold_inline_v2(),
+            self.kb.guide_tabs_inline_v2("aqi"),
+            self.kb.pollutant_menu_inline_v2(),
+            self.kb.pollutant_menu_inline_v2(county="臺中市", active_key="pm25"),
+            self.kb.pollutant_region_inline_v2("pm25"),
+            self.kb.pollutant_counties_inline_v2("pm25", "north"),
+            self.kb.pollutant_stations_inline_v2("pm25", "臺中市", ["西屯", "豐原"]),
+            self.kb.pk_step1_inline_v2(),
+            self.kb.pk_region1_inline_v2("north"),
+            self.kb.pk_step2_inline_v2("臺北市"),
+            self.kb.pk_region2_inline_v2("臺北市", "central"),
+            self.kb.county_action_buttons_v2("臺中市", 1),
+            self.kb.ai_chat_inline_v2(),
+            self.kb.home_region_inline(),
+            self.kb.home_counties_inline("north"),
+        ]
+        for markup in screens:
+            self.assertIn("menu", self._callbacks(markup))
+
+    def test_v2_region_callbacks_unchanged(self):
+        # Region pickers must keep the exact callback_data the handlers expect.
+        self.assertIn("ntf:r:north", self._callbacks(self.kb.notify_region_inline_v2()))
+        self.assertIn("alt:r:south", self._callbacks(self.kb.alert_region_inline_v2("county")))
+        self.assertIn("alt:sr:east_island", self._callbacks(self.kb.alert_region_inline_v2("station")))
+        self.assertIn("pol_r:pm25|north", self._callbacks(self.kb.pollutant_region_inline_v2("pm25")))
+        self.assertIn("pk_r2:臺北市|central", self._callbacks(self.kb.pk_step2_inline_v2("臺北市")))
+        self.assertIn("home:r:north", self._callbacks(self.kb.home_region_inline()))
+        self.assertIn("home:c:臺中市", self._callbacks(self.kb.home_counties_inline("central")))
+
+    def test_quick_reply_v2_personalized_no_hardcoded_cities(self):
+        kb = self.kb.quick_reply_keyboard_v2(
+            favorites=["高雄市"], home_county="花蓮縣", last_county="新竹市")
+        texts = [c.text if hasattr(c, "text") else str(c)
+                 for row in kb.keyboard for c in row]
+        joined = " ".join(texts)
+        for city in ("花蓮縣", "高雄市", "新竹市"):
+            self.assertIn(city, joined)
+        self.assertNotIn("臺北市", joined)
+        self.assertNotIn("臺中市", joined)
+        self.assertTrue(any("傳送定位" in t for t in texts))
+        plain = self.kb.quick_reply_keyboard_v2()
+        plain_texts = [c.text if hasattr(c, "text") else str(c)
+                       for row in plain.keyboard for c in row]
+        self.assertTrue(any("傳送定位" in t for t in plain_texts))
+
+    def test_home_and_last_county_storage_roundtrip(self):
+        self.assertIsNone(self.store.get_home_county(42))
+        self.store.set_home_county(42, "臺中市")
+        self.assertEqual(self.store.get_home_county(42), "臺中市")
+        self.store.set_last_county(42, "高雄市")
+        self.assertEqual(self.store.get_last_county(42), "高雄市")
+        self.store.set_home_county(42, None)
+        self.assertIsNone(self.store.get_home_county(42))
+        self.assertEqual(self.store.get_last_county(42), "高雄市")
+
+    def test_dashboard_v2_header_leads_with_aqi_and_updated_time(self):
+        sites = [
+            {"county": "臺中市", "sitename": "西屯", "aqi": 120.0, "pm25": 45.0,
+             "pm10": 60.0, "o3": 30.0, "o3_8hr": 40.0, "no2": 20.0, "so2": 5.0,
+             "co": 0.5, "pollutant": "細懸浮微粒", "status": "普通",
+             "wind_speed": 2.0, "wind_direc": 90.0, "lat": 24.1, "lon": 120.6,
+             "publishtime": "2026-12-11 11:00"},
+            {"county": "臺中市", "sitename": "豐原", "aqi": 80.0, "pm25": 25.0,
+             "pm10": 40.0, "o3": 25.0, "o3_8hr": 30.0, "no2": 15.0, "so2": 4.0,
+             "co": 0.4, "pollutant": "", "status": "良好",
+             "wind_speed": 1.5, "wind_direc": 45.0, "lat": 24.2, "lon": 120.7,
+             "publishtime": "2026-12-11 11:00"},
+        ]
+        text = self.api.format_county_html_v2(sites, sites)
+        lines = text.splitlines()
+        self.assertIn("臺中市", lines[0])
+        self.assertIn("對敏感族群不健康", lines[1])  # worst station AQI 120
+        self.assertIn("100", lines[1])  # mean AQI
+        self.assertIn("🕐 更新時間", text)
+        self.assertIn("2026-12-11 11:00", text)
+        self.assertIn("AQI 分級", text)
+        # Empty data uses the shared empty-state wording.
+        empty = self.api.format_rank_html_v2([])
+        self.assertIn("目前沒有資料", empty)
+
+    def test_formatters_v2_share_updated_line(self):
+        sites = [
+            {"county": "臺中市", "sitename": "西屯", "aqi": 60.0, "pm25": 20.0,
+             "pm10": 30.0, "o3": 20.0, "o3_8hr": 25.0, "no2": 10.0, "so2": 3.0,
+             "co": 0.3, "pollutant": "", "status": "良好",
+             "wind_speed": 2.0, "wind_direc": 90.0, "lat": 24.1, "lon": 120.6,
+             "publishtime": "2026-12-11 11:00"},
+        ]
+        for text in (
+            self.api.format_rank_html_v2(sites),
+            self.api.format_overview_html_v2(sites),
+            self.api.format_compare_html_v2(sites, sites),
+            self.api.format_favorites_html_v2(["臺中市"], sites),
+            self.api.format_pollutant_html_v2("pm25", sites),
+            self.api.format_nearest_html_v2(
+                [dict(sites[0], distance_km=1.2)]),
+            self.api.format_detail_html_v2(sites),
+        ):
+            self.assertIn("🕐 更新時間", text)
+            self.assertIn("2026-12-11 11:00", text)
+
+    def test_command_list_complete_including_myid(self):
+        bot_src = Path(__file__).with_name("bot.py").read_text(encoding="utf-8")
+        for cmd in ("start", "help", "guide", "notify", "alert", "ask", "chat",
+                    "privacy", "rank", "overview", "fav", "compare",
+                    "pollutant", "myid"):
+            self.assertIn(f'BotCommand("{cmd}"', bot_src)
+
+    def test_expired_button_handling_present(self):
+        bot_src = Path(__file__).with_name("bot.py").read_text(encoding="utf-8")
+        self.assertIn("query is too old", bot_src)
+        self.assertIn("已過期", bot_src)
+        self.assertIn("正在取得最新空品", bot_src)
+        self.assertIn("def _crumb(", bot_src)
+        self.assertIn("USE_NEW_UI", bot_src)
+
+    def test_no_banned_star_emoji_in_ui_files(self):
+        for name in ("bot.py", "keyboards.py"):
+            src = Path(__file__).with_name(name).read_text(encoding="utf-8")
+            self.assertNotIn("⭐", src)
+
+
 if __name__ == "__main__":
     unittest.main()

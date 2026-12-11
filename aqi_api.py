@@ -1,3 +1,9 @@
+# Interface notes:
+# - The format_*_html functions below are the LEGACY interface. They are kept
+#   intact for now and will be removed in a separate follow-up only after the
+#   new interface is confirmed.
+# - The new interface lives in the "NEW INTERFACE (v2)" section at the end of
+#   this file (format_*_html_v2). bot.py wires the v2 formatters in.
 import html
 import json
 import logging
@@ -812,6 +818,343 @@ def format_pollutant_html(
     return "\n".join([
         f"<b>全臺即時 {meta['name']} 監測</b>",
         f"更新時間：<code>{pubtime}</code>　｜　全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>",
+        f"<blockquote>{meta['desc']}</blockquote>",
+        f"<b>濃度最高 Top 5</b>\n<blockquote>{top_lines}</blockquote>",
+        f"<b>濃度最低 Top 3</b>\n<blockquote>{low_lines}</blockquote>",
+    ])
+
+
+# ---------------------------------------------------------------------------
+# NEW INTERFACE (v2) — active path, wired in from bot.py.
+# Shared style for every result screen:
+#   * header first: AQI / level up front, then one shared updated-time line
+#   * AQI_LEGEND on ranking / overview / compare / county screens
+#   * one shared empty-state wording everywhere
+# Legacy format_*_html functions above are kept intact; delete them only
+# after the new interface is confirmed.
+# ---------------------------------------------------------------------------
+
+AQI_LEGEND = "🟢 良好　🟡 普通　🟠 敏感族群　🔴 不健康　🟣 非常不健康　🟤 危害"
+
+
+def _updated_line_v2(pubtime: str) -> str:
+    return f"🕐 更新時間：<code>{html.escape(pubtime or '')}</code>　資料來源：環境部"
+
+
+def _empty_state_v2(action: str = "點選「立即更新」重新整理") -> str:
+    return f"<i>目前沒有資料 — 請稍後再試，或{action}。</i>"
+
+
+def format_scenario_html_v2(sites: list[dict]) -> str:
+    county = html.escape(sites[0]["county"])
+    pubtime = sites[0]["publishtime"]
+    r = scenario_ratings(sites)
+    return "\n".join([
+        f"<b>{county}｜生活情境指數</b>",
+        _updated_line_v2(pubtime),
+        "<blockquote>"
+        f"<b>戶外運動</b>　<code>{r['run'][1]}</code>\n　{r['run'][2]}\n\n"
+        f"<b>陽台曬衣</b>　<code>{r['dry'][1]}</code>\n　{r['dry'][2]}\n\n"
+        f"<b>過敏友善</b>　<code>{r['allergy'][1]}</code>\n　{r['allergy'][2]}\n\n"
+        f"<b>開窗通風</b>　<code>{r['vent'][1]}</code>\n　{r['vent'][2]}"
+        "</blockquote>",
+        f"<b>氣象擴散</b>：{dispersion_comment(sites)}",
+        f"<i>AQI 分級：{AQI_LEGEND}</i>",
+    ])
+
+
+def format_county_html_v2(sites: list[dict], all_sites: list[dict]) -> str:
+    county = html.escape(sites[0]["county"])
+    pubtime = sites[0]["publishtime"]
+    ordered = sorted(sites, key=lambda x: (x["aqi"] is not None, x["aqi"] or -1), reverse=True)
+
+    aqis = [s["aqi"] for s in ordered if s["aqi"] is not None]
+    worst = max(aqis) if aqis else None
+    avg_c = _avg(aqis)
+    tw_avg = _avg([s["aqi"] for s in all_sites])
+
+    dot, level, bar = aqi_level_info(worst)
+    diff_str = ""
+    if avg_c is not None and tw_avg is not None:
+        diff = round(avg_c - tw_avg, 1)
+        diff_str = f"（較全臺均值 {'+' if diff > 0 else ''}{diff}）"
+
+    lines = [
+        f"<b>{county}｜即時空品監測（{len(ordered)} 站）</b>",
+        f"{dot} <b>{level}</b> {bar}　均 AQI <b>{avg_c if avg_c is not None else '—'}</b>{diff_str}",
+        _updated_line_v2(pubtime),
+    ]
+    if not aqis:
+        lines.append(_empty_state_v2())
+        return "\n".join(lines)
+    lines.append("")
+
+    display_sites = ordered if len(ordered) <= 8 else (ordered[:5] + [None] + ordered[-2:])
+    for s in display_sites:
+        if s is None:
+            lines.append(f"　⋮ <i>其餘 {len(ordered) - 7} 站請見上方圖表或點「細部監測」</i>")
+            continue
+        s_dot, _, _ = aqi_level_info(s["aqi"])
+        aqi_s = "—" if s["aqi"] is None else f"{int(s['aqi']):>3}"
+        pm_s = "—" if s["pm25"] is None else f"{int(s['pm25']):>2}"
+        lines.append(f"{s_dot} <b>{html.escape(s['sitename'])}</b>　<code>AQI {aqi_s}</code>｜<code>PM2.5 {pm_s}</code>")
+
+    r = scenario_ratings(ordered)
+    lines += [
+        "",
+        "<blockquote>"
+        f"<b>擴散</b>：{dispersion_comment(ordered)}\n"
+        f"<b>診斷</b>：{pollutant_insight(ordered)}\n"
+        f"運動 <code>{r['run'][1]}</code>｜曬衣 <code>{r['dry'][1]}</code>"
+        "</blockquote>",
+        f"<i>AQI 分級：{AQI_LEGEND}</i>",
+    ]
+    return "\n".join(lines)
+
+
+def format_detail_html_v2(sites: list[dict]) -> str:
+    county = html.escape(sites[0]["county"])
+    pubtime = sites[0]["publishtime"]
+    lines = [
+        f"<b>{county}｜完整 6 項污染物與風場</b>",
+        _updated_line_v2(pubtime),
+    ]
+    if not sites:
+        lines.append(_empty_state_v2())
+        return "\n".join(lines)
+    for s in sites:
+        fmt = lambda v: "—" if v is None else f"{v:g}"
+        wind = f"{wind_compass(s['wind_direc'])} {fmt(s['wind_speed'])} m/s"
+        poll = html.escape(s["pollutant"] or "無明顯超標")
+        lines.append(
+            f"<blockquote>"
+            f"<b>{html.escape(s['sitename'])}</b>（主污染物：{poll}）\n"
+            f"<code>PM2.5 {fmt(s['pm25']):>4}</code>｜<code>PM10 {fmt(s['pm10']):>4}</code>｜<code>O₃ {fmt(s['o3']):>4}</code>\n"
+            f"<code>NO₂   {fmt(s['no2']):>4}</code>｜<code>SO₂  {fmt(s['so2']):>4}</code>｜<code>CO {fmt(s['co']):>4}</code>\n"
+            f"風場：{wind}"
+            f"</blockquote>"
+        )
+    return "\n".join(lines)
+
+
+def format_nearest_html_v2(nearest: list[dict]) -> str:
+    if not nearest:
+        return "\n".join([
+            "<b>📍 GPS 定位｜最近的 3 座測站</b>",
+            _empty_state_v2("請確認已傳送定位，或直接輸入縣市名稱查詢"),
+        ])
+    best = nearest[0]
+    dot, level, bar = aqi_level_info(best["aqi"])
+    r = scenario_ratings(nearest)
+    lines = [
+        "<b>📍 GPS 定位｜最近的 3 座測站</b>",
+        f"{dot} 最近 <b>{html.escape(best['county'])} {html.escape(best['sitename'])}</b>（約 <b>{best['distance_km']} km</b>）",
+        f"　評級：<b>{level}</b> {bar}",
+        _updated_line_v2(best["publishtime"]),
+        "",
+    ]
+    for s in nearest:
+        s_dot, _, _ = aqi_level_info(s["aqi"])
+        aqi_s = "—" if s["aqi"] is None else int(s["aqi"])
+        pm_s = "—" if s["pm25"] is None else int(s["pm25"])
+        lines.append(
+            f"{s_dot} <b>{html.escape(s['sitename'])}</b>（{s['distance_km']} km）"
+            f"<code>AQI {aqi_s}</code>｜<code>PM2.5 {pm_s}</code>"
+        )
+    lines += [
+        "",
+        "<blockquote>"
+        f"{pollutant_insight(nearest)}\n"
+        f"運動 <code>{r['run'][1]}</code>｜過敏友善 <code>{r['allergy'][1]}</code>"
+        "</blockquote>",
+        f"<i>AQI 分級：{AQI_LEGEND}</i>",
+    ]
+    return "\n".join(lines)
+
+
+def format_rank_html_v2(all_sites: list[dict]) -> str:
+    valid = sorted([s for s in all_sites if s["aqi"] is not None], key=lambda x: x["aqi"])
+    pubtime = valid[0]["publishtime"] if valid else ""
+    avg_aqi = _avg([s["aqi"] for s in valid])
+    lines = [
+        "<b>🏆 全臺即時空氣品質紅黑榜</b>",
+        _updated_line_v2(pubtime),
+        f"全臺 {len(valid)} 站均 AQI <b>{avg_aqi if avg_aqi is not None else '—'}</b>",
+        f"<i>AQI 分級：{AQI_LEGEND}</i>",
+        "",
+    ]
+    if not valid:
+        lines.append(_empty_state_v2())
+        return "\n".join(lines)
+    best5 = valid[:5]
+    worst5 = valid[-5:][::-1]
+    lines.append("<blockquote><b>空氣最佳 Top 5</b>")
+    for i, s in enumerate(best5, 1):
+        pm = int(s["pm25"]) if s["pm25"] is not None else "—"
+        lines.append(f"{i}. 🟢 <b>{html.escape(s['county'][:2])}·{html.escape(s['sitename'])}</b>　<code>AQI {int(s['aqi']):>2}</code>｜<code>PM2.5 {pm}</code>")
+    lines.append("</blockquote>")
+
+    lines.append("<blockquote><b>空氣最差 Top 5</b>")
+    for i, s in enumerate(worst5, 1):
+        dot, _, _ = aqi_level_info(s["aqi"])
+        pm = int(s["pm25"]) if s["pm25"] is not None else "—"
+        lines.append(f"{i}. {dot} <b>{html.escape(s['county'][:2])}·{html.escape(s['sitename'])}</b>　<code>AQI {int(s['aqi']):>2}</code>｜<code>PM2.5 {pm}</code>")
+    lines.append("</blockquote>")
+    return "\n".join(lines)
+
+
+def format_compare_html_v2(sites_a: list[dict], sites_b: list[dict]) -> str:
+    ca, cb = html.escape(sites_a[0]["county"]), html.escape(sites_b[0]["county"])
+    pubtime = sites_a[0]["publishtime"]
+    aqi_a, aqi_b = _avg([s["aqi"] for s in sites_a]) or 0, _avg([s["aqi"] for s in sites_b]) or 0
+    pm_a, pm_b = _avg([s["pm25"] for s in sites_a]) or 0, _avg([s["pm25"] for s in sites_b]) or 0
+    o3_a, o3_b = _avg([s["o3"] for s in sites_a]) or 0, _avg([s["o3"] for s in sites_b]) or 0
+
+    if abs(aqi_a - aqi_b) < 0.5:
+        verdict = f"<b>{ca}</b> 與 <b>{cb}</b> 目前空氣品質相當。"
+    elif aqi_a < aqi_b:
+        verdict = f"<b>{ca}</b> 空氣較佳（平均 AQI 低 <b>{round(aqi_b - aqi_a, 1)}</b> 點）"
+    else:
+        verdict = f"<b>{cb}</b> 空氣較佳（平均 AQI 低 <b>{round(aqi_a - aqi_b, 1)}</b> 點）"
+
+    da, la, _ = aqi_level_info(aqi_a)
+    db, lb, _ = aqi_level_info(aqi_b)
+    return "\n".join([
+        f"<b>⚖️ 雙城空品對比｜{ca} vs {cb}</b>",
+        verdict,
+        _updated_line_v2(pubtime),
+        "",
+        "<blockquote>"
+        f"{da} <b>{ca}</b>（{la}｜{len(sites_a)} 站）\n"
+        f"　<code>AQI {aqi_a:>4}</code>｜<code>PM2.5 {pm_a:>4}</code>｜<code>O₃ {o3_a:>4}</code>\n"
+        f"　風場：{dispersion_comment(sites_a)}\n\n"
+        f"{db} <b>{cb}</b>（{lb}｜{len(sites_b)} 站）\n"
+        f"　<code>AQI {aqi_b:>4}</code>｜<code>PM2.5 {pm_b:>4}</code>｜<code>O₃ {o3_b:>4}</code>\n"
+        f"　風場：{dispersion_comment(sites_b)}"
+        "</blockquote>",
+        f"<i>AQI 分級：{AQI_LEGEND}</i>",
+    ])
+
+
+def format_overview_html_v2(all_sites: list[dict]) -> str:
+    rows = get_county_summary(all_sites)
+    avg_tw = _avg([r["aqi"] for r in rows])
+    good = sum(1 for r in rows if r["aqi"] <= 50)
+    mod = sum(1 for r in rows if 50 < r["aqi"] <= 100)
+    bad = sum(1 for r in rows if r["aqi"] > 100)
+    pubtime = all_sites[0]["publishtime"] if all_sites else ""
+    lines = [
+        "<b>📊 全臺 22 縣市即時空品總覽</b>",
+        _updated_line_v2(pubtime),
+        f"全臺縣市均 AQI：<b>{avg_tw}</b>",
+        f"<i>AQI 分級：{AQI_LEGEND}</i>",
+    ]
+    if not rows:
+        lines.append(_empty_state_v2())
+        return "\n".join(lines)
+    lines += [
+        "<blockquote>"
+        f"🟢 良好：<b>{good}</b> 縣市　🟡 普通：<b>{mod}</b> 縣市　🟠+ 警示：<b>{bad}</b> 縣市\n"
+        f"最佳縣市：<b>{html.escape(rows[-1]['county'])}</b>（AQI {rows[-1]['aqi']}）\n"
+        f"最高縣市：<b>{html.escape(rows[0]['county'])}</b>（AQI {rows[0]['aqi']}）"
+        "</blockquote>",
+        "直接輸入縣市名稱或點選下方按鈕查看各測站資訊。",
+    ]
+    return "\n".join(lines)
+
+
+def format_favorites_html_v2(fav_counties: list[str], all_sites: list[dict]) -> str:
+    pubtime = all_sites[0]["publishtime"] if all_sites else ""
+    lines = [
+        "<b>★ 我的關注縣市即時總覽</b>",
+        _updated_line_v2(pubtime),
+        "<blockquote>",
+    ]
+    shown = 0
+    for c in fav_counties:
+        slist = [s for s in all_sites if s["county"] == c]
+        if not slist:
+            lines.append(f"⚪ <b>{html.escape(c)}</b>　{_empty_state_v2('請稍後再試')}")
+            continue
+        shown += 1
+        avg_a = _avg([s["aqi"] for s in slist])
+        avg_p = _avg([s["pm25"] for s in slist])
+        dot, level, _ = aqi_level_info(avg_a)
+        lines.append(f"{dot} <b>{html.escape(c)}</b>（{level}）　<code>AQI {avg_a}</code>｜<code>PM2.5 {avg_p}</code>")
+    lines.append("</blockquote>")
+    if shown == 0:
+        lines.append(_empty_state_v2())
+    lines.append("點選下方按鈕開啟對應縣市儀表板：")
+    return "\n".join(lines)
+
+
+def format_pollutant_html_v2(
+    pol_key: str,
+    all_sites: list[dict],
+    county_sites: list[dict] | None = None,
+    station: dict | None = None,
+) -> str:
+    meta = POLLUTANTS[pol_key]
+    unit = meta["unit"]
+    pubtime = all_sites[0]["publishtime"] if all_sites else ""
+    tw_vals = [s[pol_key] for s in all_sites if s.get(pol_key) is not None]
+    tw_avg = _avg(tw_vals)
+
+    if station is not None:
+        county = station["county"]
+        same_county = [s[pol_key] for s in all_sites if s["county"] == county and s.get(pol_key) is not None]
+        c_avg = _avg(same_county)
+        val = station.get(pol_key)
+        val_txt = f"{val:g} {unit}" if val is not None else "無資料"
+        return "\n".join([
+            f"<b>{html.escape(county)}·{html.escape(station['sitename'])} — {meta['name']}</b>",
+            _updated_line_v2(pubtime),
+            "<blockquote>"
+            f"本測站數值：<b>{val_txt}</b>（{html.escape(station['status'])}）\n"
+            f"{html.escape(county)}平均：<b>{c_avg if c_avg is not None else '無'} {unit}</b>　｜　全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>\n"
+            f"{meta['desc']}"
+            "</blockquote>",
+        ])
+
+    if county_sites:
+        county = html.escape(county_sites[0]["county"])
+        valid = sorted(
+            [s for s in county_sites if s.get(pol_key) is not None],
+            key=lambda s: s[pol_key],
+            reverse=True,
+        )
+        c_avg = _avg([s[pol_key] for s in valid])
+        rows = "\n".join(
+            f"• <b>{html.escape(s['sitename'])}</b>：<code>{s[pol_key]:g} {unit}</code>（{html.escape(s['status'])}）"
+            for s in valid[:8]
+        ) or _empty_state_v2()
+        return "\n".join([
+            f"<b>{county} — {meta['name']}</b>",
+            _updated_line_v2(pubtime),
+            "<blockquote>"
+            f"縣市平均：<b>{c_avg if c_avg is not None else '無'} {unit}</b>　｜　全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>\n"
+            f"{meta['desc']}"
+            "</blockquote>",
+            f"<blockquote>{rows}</blockquote>",
+        ])
+
+    valid_all = sorted(
+        [s for s in all_sites if s.get(pol_key) is not None],
+        key=lambda s: s[pol_key],
+        reverse=True,
+    )
+    top_lines = "\n".join(
+        f"{i}. <b>{html.escape(s['county'])}·{html.escape(s['sitename'])}</b>：<code>{s[pol_key]:g} {unit}</code>"
+        for i, s in enumerate(valid_all[:5], start=1)
+    ) or _empty_state_v2()
+    low_lines = "\n".join(
+        f"{i}. <b>{html.escape(s['county'])}·{html.escape(s['sitename'])}</b>：<code>{s[pol_key]:g} {unit}</code>"
+        for i, s in enumerate(valid_all[-3:][::-1], start=1)
+    ) or _empty_state_v2()
+    return "\n".join([
+        f"<b>🧪 全臺即時 {meta['name']} 監測</b>",
+        _updated_line_v2(pubtime),
+        f"全臺平均：<b>{tw_avg if tw_avg is not None else '無'} {unit}</b>",
         f"<blockquote>{meta['desc']}</blockquote>",
         f"<b>濃度最高 Top 5</b>\n<blockquote>{top_lines}</blockquote>",
         f"<b>濃度最低 Top 3</b>\n<blockquote>{low_lines}</blockquote>",

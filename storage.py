@@ -98,6 +98,44 @@ def toggle_favorite(user_id: int, county: str) -> tuple[bool, list[str]]:
 
 
 _AI_KEY = "_ai_chat_users"
+_HOME_KEY = "_home_county"
+_LAST_KEY = "_last_county"
+
+
+def get_home_county(user_id: int) -> str | None:
+    with _lock:
+        val = _load_locked().get(_HOME_KEY, {}).get(str(user_id))
+        return str(val) if val else None
+
+
+def set_home_county(user_id: int, county: str | None) -> None:
+    with _lock:
+        data = _load_locked()
+        homes = dict(data.get(_HOME_KEY, {}))
+        if county:
+            homes[str(user_id)] = county
+        else:
+            homes.pop(str(user_id), None)
+        data[_HOME_KEY] = homes
+        _save_locked(data)
+
+
+def get_last_county(user_id: int) -> str | None:
+    with _lock:
+        val = _load_locked().get(_LAST_KEY, {}).get(str(user_id))
+        return str(val) if val else None
+
+
+def set_last_county(user_id: int, county: str | None) -> None:
+    with _lock:
+        data = _load_locked()
+        lasts = dict(data.get(_LAST_KEY, {}))
+        if county:
+            lasts[str(user_id)] = county
+        else:
+            lasts.pop(str(user_id), None)
+        data[_LAST_KEY] = lasts
+        _save_locked(data)
 
 
 def get_ai_chat_users() -> set[int]:

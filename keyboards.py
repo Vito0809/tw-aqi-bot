@@ -417,13 +417,13 @@ def admin_panel_inline(maintenance_enabled: bool = False) -> InlineKeyboardMarku
 # ---------------------------------------------------------------------------
 # NEW INTERFACE (v2) — active path, wired in from bot.py.
 # Every v2 screen ends with a consistent back / home row:
-#   [‹ 返回 ...] [🏠 主選單]   (callback "menu" always returns to the main menu)
+#   [‹ 返回 ...] [主選單]   (callback "menu" always returns to the main menu)
 # Personal quick chips (home county / favorites / last county) come first.
 # Legacy builders above are kept intact; delete them only after confirmation.
 # ---------------------------------------------------------------------------
 
 BACK_LABEL = "‹ 返回"
-HOME_LABEL = "🏠 主選單"
+HOME_LABEL = "主選單"
 
 
 def home_row() -> list:
@@ -440,12 +440,12 @@ def back_home_row(back_cb: str, back_label: str = BACK_LABEL) -> list:
 def _region_rows(prefix: str, sep: str = ":") -> list:
     return [
         [
-            InlineKeyboardButton("📍 北部地區", callback_data=f"{prefix}{sep}north"),
-            InlineKeyboardButton("📍 中部地區", callback_data=f"{prefix}{sep}central"),
+            InlineKeyboardButton("北部地區", callback_data=f"{prefix}{sep}north"),
+            InlineKeyboardButton("中部地區", callback_data=f"{prefix}{sep}central"),
         ],
         [
-            InlineKeyboardButton("📍 南部地區", callback_data=f"{prefix}{sep}south"),
-            InlineKeyboardButton("📍 東部與離島", callback_data=f"{prefix}{sep}east_island"),
+            InlineKeyboardButton("南部地區", callback_data=f"{prefix}{sep}south"),
+            InlineKeyboardButton("東部與離島", callback_data=f"{prefix}{sep}east_island"),
         ],
     ]
 
@@ -473,12 +473,12 @@ def _load_personal(user_id, favorites, home_county, last_county):
 def _personal_chip_rows(favorites, home_county, last_county) -> list:
     chips = []
     if home_county:
-        chips.append((f"🏠 {home_county}", f"county:{home_county}"))
+        chips.append((f"{home_county}", f"county:{home_county}"))
     for c in (favorites or [])[:3]:
         if c != home_county:
-            chips.append((f"★ {c}", f"county:{c}"))
+            chips.append((f"{c}", f"county:{c}"))
     if last_county and last_county != home_county and last_county not in (favorites or []):
-        chips.append((f"🕐 {last_county}", f"county:{last_county}"))
+        chips.append((f"{last_county}", f"county:{last_county}"))
     rows = [
         [InlineKeyboardButton(label, callback_data=cb) for label, cb in chips[i:i + 2]]
         for i in range(0, len(chips), 2)
@@ -493,42 +493,42 @@ def main_menu_inline_v2(user_id: int | None = None, favorites=None, home_county=
     rows.extend(_personal_chip_rows(favs, home, last))
     # Section 2 — quick checks.
     rows.append([
-        InlineKeyboardButton("📊 全臺總覽", callback_data="overview"),
-        InlineKeyboardButton("🏆 紅黑榜", callback_data="rank"),
+        InlineKeyboardButton("全臺總覽", callback_data="overview"),
+        InlineKeyboardButton("紅黑榜", callback_data="rank"),
     ])
     rows.append([
-        InlineKeyboardButton("★ 我的關注", callback_data="favs"),
-        InlineKeyboardButton("⚖️ 雙城對比", callback_data="pk_pick1"),
+        InlineKeyboardButton("我的關注", callback_data="favs"),
+        InlineKeyboardButton("雙城比一比", callback_data="pk_pick1"),
     ])
     # Section 3 — browse by region.
     rows.append([
-        InlineKeyboardButton("📍 北部", callback_data="region:north"),
-        InlineKeyboardButton("📍 中部", callback_data="region:central"),
+        InlineKeyboardButton("北部", callback_data="region:north"),
+        InlineKeyboardButton("中部", callback_data="region:central"),
     ])
     rows.append([
-        InlineKeyboardButton("📍 南部", callback_data="region:south"),
-        InlineKeyboardButton("📍 東部與離島", callback_data="region:east_island"),
+        InlineKeyboardButton("南部", callback_data="region:south"),
+        InlineKeyboardButton("東部與離島", callback_data="region:east_island"),
     ])
     # Section 4 — pollutant + guide.
     rows.append([
-        InlineKeyboardButton("🧪 依污染物查詢", callback_data="pol_menu"),
-        InlineKeyboardButton("📖 空品小百科", callback_data="guide:aqi"),
+        InlineKeyboardButton("查污染物", callback_data="pol_menu"),
+        InlineKeyboardButton("空品小百科", callback_data="guide:aqi"),
     ])
     # Section 5 — notifications + alerts.
     rows.append([
-        InlineKeyboardButton("🔔 每週定時通知", callback_data="ntf:list"),
-        InlineKeyboardButton("⚠️ 空品惡化預警", callback_data="alt:list"),
+        InlineKeyboardButton("每週定時通知", callback_data="ntf:list"),
+        InlineKeyboardButton("空品變差提醒", callback_data="alt:list"),
     ])
     # Section 6 — chat.
-    rows.append([InlineKeyboardButton("💬 問答對話", callback_data="ai:open")])
+    rows.append([InlineKeyboardButton("問問題", callback_data="ai:open")])
     return InlineKeyboardMarkup(rows)
 
 
 def ai_chat_inline_v2() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🧹 清除對話紀錄", callback_data="ai:clear"),
-            InlineKeyboardButton("👋 結束對話", callback_data="ai:exit"),
+            InlineKeyboardButton("清掉對話紀錄", callback_data="ai:clear"),
+            InlineKeyboardButton("結束對話", callback_data="ai:exit"),
         ],
         home_row(),
     ])
@@ -536,7 +536,7 @@ def ai_chat_inline_v2() -> InlineKeyboardMarkup:
 
 def home_region_inline() -> InlineKeyboardMarkup:
     rows = _region_rows("home:r")
-    rows.append([InlineKeyboardButton("⏭️ 先跳過，直接使用", callback_data="home:skip")])
+    rows.append([InlineKeyboardButton("先跳過，直接用", callback_data="home:skip")])
     rows.append(home_row())
     return InlineKeyboardMarkup(rows)
 
@@ -556,14 +556,14 @@ def notify_list_inline_v2(user_id: int) -> InlineKeyboardMarkup:
     rows = []
     for s in items:
         sid = s["id"]
-        tog_txt = f"⏸️ 暫停 {s['county']} {s['time']}" if s.get("enabled", True) else f"▶️ 啟用 {s['county']} {s['time']}"
+        tog_txt = f"暫停 {s['county']} {s['time']}" if s.get("enabled", True) else f"啟用 {s['county']} {s['time']}"
         rows.append([
             InlineKeyboardButton(tog_txt, callback_data=f"ntf:tog:{sid}"),
-            InlineKeyboardButton("🗑️ 刪除", callback_data=f"ntf:del:{sid}"),
+            InlineKeyboardButton("刪除", callback_data=f"ntf:del:{sid}"),
         ])
     rows.append([
-        InlineKeyboardButton("➕ 新增定時通知", callback_data="ntf:new"),
-        InlineKeyboardButton("⚠️ 空品惡化預警", callback_data="alt:list"),
+        InlineKeyboardButton("新增定時通知", callback_data="ntf:new"),
+        InlineKeyboardButton("空品變差提醒", callback_data="alt:list"),
     ])
     rows.append(home_row())
     return InlineKeyboardMarkup(rows)
@@ -587,11 +587,11 @@ def notify_counties_inline_v2(rkey: str) -> InlineKeyboardMarkup:
 
 def notify_days_inline_v2(selected_days: set[int]) -> InlineKeyboardMarkup:
     row1 = [
-        InlineKeyboardButton(f"✅ 週{DAY_NAMES[d]}" if d in selected_days else f"週{DAY_NAMES[d]}", callback_data=f"ntf:d:{d}")
+        InlineKeyboardButton(f"✓ 週{DAY_NAMES[d]}" if d in selected_days else f"週{DAY_NAMES[d]}", callback_data=f"ntf:d:{d}")
         for d in range(4)
     ]
     row2 = [
-        InlineKeyboardButton(f"✅ 週{DAY_NAMES[d]}" if d in selected_days else f"週{DAY_NAMES[d]}", callback_data=f"ntf:d:{d}")
+        InlineKeyboardButton(f"✓ 週{DAY_NAMES[d]}" if d in selected_days else f"週{DAY_NAMES[d]}", callback_data=f"ntf:d:{d}")
         for d in range(4, 7)
     ]
     return InlineKeyboardMarkup([
@@ -622,7 +622,7 @@ def notify_time_inline_v2() -> InlineKeyboardMarkup:
             InlineKeyboardButton("17:30", callback_data="ntf:t:17:30"),
             InlineKeyboardButton("21:00", callback_data="ntf:t:21:00"),
         ],
-        [InlineKeyboardButton("⌨️ 自行輸入時間（例：07:15）", callback_data="ntf:custom_time")],
+        [InlineKeyboardButton("自己打時間（例如：07:15）", callback_data="ntf:custom_time")],
         back_home_row("ntf:list", "‹ 返回排程清單"),
     ])
 
@@ -633,17 +633,17 @@ def alert_list_inline_v2(user_id: int) -> InlineKeyboardMarkup:
     for a in items:
         aid = a["id"]
         label = f"{a['target']} >={int(a['threshold'])}"
-        tog_txt = f"⏸️ 暫停 {label}" if a.get("enabled", True) else f"▶️ 啟用 {label}"
+        tog_txt = f"暫停 {label}" if a.get("enabled", True) else f"啟用 {label}"
         rows.append([
             InlineKeyboardButton(tog_txt, callback_data=f"alt:tog:{aid}"),
-            InlineKeyboardButton("🗑️ 刪除", callback_data=f"alt:del:{aid}"),
+            InlineKeyboardButton("刪除", callback_data=f"alt:del:{aid}"),
         ])
     rows.append([
-        InlineKeyboardButton("➕ 新增縣市預警", callback_data="alt:new_c"),
-        InlineKeyboardButton("➕ 新增測站預警", callback_data="alt:new_s"),
+        InlineKeyboardButton("新增縣市提醒", callback_data="alt:new_c"),
+        InlineKeyboardButton("新增測站提醒", callback_data="alt:new_s"),
     ])
     rows.append([
-        InlineKeyboardButton("🔔 每週定時通知", callback_data="ntf:list"),
+        InlineKeyboardButton("每週定時通知", callback_data="ntf:list"),
         InlineKeyboardButton(HOME_LABEL, callback_data="menu"),
     ])
     return InlineKeyboardMarkup(rows)
@@ -653,7 +653,7 @@ def alert_region_inline_v2(mode: str = "county") -> InlineKeyboardMarkup:
     prefix = "alt:sr" if mode == "station" else "alt:r"
     rows = _region_rows(prefix)
     if mode == "station":
-        rows.append([InlineKeyboardButton("⌨️ 直接輸入測站名稱（例：西屯、板橋）", callback_data="alt:type_s")])
+        rows.append([InlineKeyboardButton("直接打測站名字（例如：西屯、板橋）", callback_data="alt:type_s")])
     rows.append(back_home_row("alt:list", "‹ 返回預警清單"))
     return InlineKeyboardMarkup(rows)
 
@@ -676,7 +676,7 @@ def alert_stations_inline_v2(county: str, sites: list[dict]) -> InlineKeyboardMa
         [InlineKeyboardButton(name, callback_data=f"alt:s:{name}") for name in names[i:i + 3]]
         for i in range(0, len(names), 3)
     ]
-    rows.append([InlineKeyboardButton("⌨️ 直接輸入測站名稱", callback_data="alt:type_s")])
+    rows.append([InlineKeyboardButton("直接打測站名字", callback_data="alt:type_s")])
     rows.append(back_home_row("alt:new_s", "‹ 返回區域選單"))
     return InlineKeyboardMarkup(rows)
 
@@ -684,14 +684,14 @@ def alert_stations_inline_v2(county: str, sites: list[dict]) -> InlineKeyboardMa
 def alert_threshold_inline_v2() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🟢 51 普通", callback_data="alt:th:51"),
-            InlineKeyboardButton("🟠 101 橘警", callback_data="alt:th:101"),
+            InlineKeyboardButton("51 普通", callback_data="alt:th:51"),
+            InlineKeyboardButton("101 橘警", callback_data="alt:th:101"),
         ],
         [
-            InlineKeyboardButton("🔴 151 紅害", callback_data="alt:th:151"),
-            InlineKeyboardButton("🟣 201 紫爆", callback_data="alt:th:201"),
+            InlineKeyboardButton("151 紅害", callback_data="alt:th:151"),
+            InlineKeyboardButton("201 紫爆", callback_data="alt:th:201"),
         ],
-        [InlineKeyboardButton("⌨️ 自行輸入數值（1~500）", callback_data="alt:custom_th")],
+        [InlineKeyboardButton("自己打一個數字（1~500）", callback_data="alt:custom_th")],
         back_home_row("alt:list", "‹ 返回預警清單"),
     ])
 
@@ -703,13 +703,13 @@ def guide_tabs_inline_v2(active: str = "aqi") -> InlineKeyboardMarkup:
         ("tips", "防護與口罩"),
     ]
     tab_row = [
-        InlineKeyboardButton(f"✅ {label}" if key == active else label, callback_data=f"guide:{key}")
+        InlineKeyboardButton(f"✓ {label}" if key == active else label, callback_data=f"guide:{key}")
         for key, label in tabs
     ]
     return InlineKeyboardMarkup([
         tab_row,
         [
-            InlineKeyboardButton("🧪 查詢污染物", callback_data="pol_menu"),
+            InlineKeyboardButton("查詢污染物", callback_data="pol_menu"),
             InlineKeyboardButton(HOME_LABEL, callback_data="menu"),
         ],
     ])
@@ -725,7 +725,7 @@ def pollutant_menu_inline_v2(
     for i in range(0, len(keys), 2):
         row = []
         for k in keys[i:i + 2]:
-            label = f"✅ {POLLUTANTS[k]['name']}" if k == active_key else POLLUTANTS[k]["name"]
+            label = f"✓ {POLLUTANTS[k]['name']}" if k == active_key else POLLUTANTS[k]["name"]
             if station_name:
                 cb = f"pol_s:{k}|{station_name}"
             elif county:
@@ -761,9 +761,9 @@ def pollutant_menu_inline_v2(
 
 def pollutant_region_inline_v2(pol_key: str) -> InlineKeyboardMarkup:
     rows = [
-        [InlineKeyboardButton("📍 傳送定位找最近測站", callback_data=f"pol_gps:{pol_key}")],
+        [InlineKeyboardButton("傳送定位找最近測站", callback_data=f"pol_gps:{pol_key}")],
         *_region_rows(f"pol_r:{pol_key}", sep="|"),
-        [InlineKeyboardButton("🏆 查看全臺 Top 10 排行", callback_data=f"pol_all:{pol_key}")],
+        [InlineKeyboardButton("看全臺前 10 名", callback_data=f"pol_all:{pol_key}")],
         back_home_row("pol_menu", "‹ 重選污染物"),
     ]
     return InlineKeyboardMarkup(rows)
@@ -795,8 +795,8 @@ def pollutant_stations_inline_v2(pol_key: str, county: str, station_names: list[
 def pk_step1_inline_v2() -> InlineKeyboardMarkup:
     rows = _region_rows("pk_r1")
     rows.append([
-        InlineKeyboardButton("⚖️ 臺北 vs 高雄", callback_data="pk:臺北市|高雄市"),
-        InlineKeyboardButton("⚖️ 臺北 vs 臺中", callback_data="pk:臺北市|臺中市"),
+        InlineKeyboardButton("臺北 vs 高雄", callback_data="pk:臺北市|高雄市"),
+        InlineKeyboardButton("臺北 vs 臺中", callback_data="pk:臺北市|臺中市"),
     ])
     rows.append(home_row())
     return InlineKeyboardMarkup(rows)
@@ -815,7 +815,7 @@ def pk_region1_inline_v2(rkey: str) -> InlineKeyboardMarkup:
 def pk_step2_inline_v2(city1: str) -> InlineKeyboardMarkup:
     hot_opponents = [c for c in ["臺北市", "臺中市", "高雄市", "臺南市", "新北市", "花蓮縣"] if c != city1][:3]
     rows = [
-        [InlineKeyboardButton(f"⚖️ 對比 {opp}", callback_data=f"pk:{city1}|{opp}") for opp in hot_opponents],
+        [InlineKeyboardButton(f"跟 {opp} 比一比", callback_data=f"pk:{city1}|{opp}") for opp in hot_opponents],
         *_region_rows(f"pk_r2:{city1}", sep="|"),
         back_home_row("pk_pick1", "‹ 重選第 1 個縣市"),
     ]
@@ -843,31 +843,31 @@ def quick_reply_keyboard_v2(user_id: int | None = None, favorites=None, home_cou
             chips.append(c)
     if last and last != home and last not in chips:
         chips.append(last)
-    rows = [[KeyboardButton("📍 傳送定位找最近測站", request_location=True), "📊 全臺總覽"]]
+    rows = [[KeyboardButton("傳送定位找最近測站", request_location=True), "全臺總覽"]]
     if chips:
         rows.append(chips[:3])
-        rows.append(["★ 我的關注", "🏆 紅黑榜", "💬 問答對話"])
+        rows.append(["我的關注", "紅黑榜", "問問題"])
     else:
-        rows.append(["★ 我的關注", "🏆 紅黑榜"])
-        rows.append(["🧪 污染物查詢", "💬 問答對話"])
+        rows.append(["我的關注", "紅黑榜"])
+        rows.append(["污染物查詢", "問問題"])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 
 def county_action_buttons_v2(county_name: str, user_id: int) -> InlineKeyboardMarkup:
     is_fav = county_name in get_favorites(user_id)
-    fav_label = "★ 取消關注" if is_fav else "★ 加入關注"
+    fav_label = "取消關注" if is_fav else "加入關注"
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🔄 立即更新", callback_data=f"refresh:{county_name}"),
+            InlineKeyboardButton("馬上更新", callback_data=f"refresh:{county_name}"),
             InlineKeyboardButton(fav_label, callback_data=f"fav:{county_name}"),
         ],
         [
-            InlineKeyboardButton("📊 生活情境指數", callback_data=f"scene:{county_name}"),
-            InlineKeyboardButton("🧪 細部污染物與風場", callback_data=f"detail:{county_name}"),
+            InlineKeyboardButton("今天適合做什麼", callback_data=f"scene:{county_name}"),
+            InlineKeyboardButton("看詳細污染物跟風", callback_data=f"detail:{county_name}"),
         ],
         [
-            InlineKeyboardButton("⚖️ 雙城對比", callback_data=f"pk_pick2:{county_name}"),
-            InlineKeyboardButton("🔔 設定此縣市預警", callback_data=f"alt:c:{county_name}"),
+            InlineKeyboardButton("雙城比一比", callback_data=f"pk_pick2:{county_name}"),
+            InlineKeyboardButton("設這個縣市的提醒", callback_data=f"alt:c:{county_name}"),
         ],
         home_row(),
     ])
@@ -877,28 +877,28 @@ def admin_panel_inline_v2(maintenance_enabled: bool = False) -> InlineKeyboardMa
     maint_label = "關閉維護模式" if maintenance_enabled else "開啟維護模式"
     rows = [
         [
-            InlineKeyboardButton("📊 使用統計", callback_data="admin:stats"),
-            InlineKeyboardButton("📈 近 7 日趨勢", callback_data="admin:trend"),
+            InlineKeyboardButton("使用統計", callback_data="admin:stats"),
+            InlineKeyboardButton("近 7 日趨勢", callback_data="admin:trend"),
         ],
         [
-            InlineKeyboardButton("💚 系統健康狀態", callback_data="admin:health"),
-            InlineKeyboardButton("⏱️ API 延遲測速", callback_data="admin:ping_api"),
+            InlineKeyboardButton("系統健康狀態", callback_data="admin:health"),
+            InlineKeyboardButton("API 延遲測速", callback_data="admin:ping_api"),
         ],
         [
-            InlineKeyboardButton("🔄 刷新 API 快取", callback_data="admin:refresh_cache"),
-            InlineKeyboardButton("📥 匯出統計 CSV", callback_data="admin:export_stats"),
+            InlineKeyboardButton("刷新 API 快取", callback_data="admin:refresh_cache"),
+            InlineKeyboardButton("匯出統計 CSV", callback_data="admin:export_stats"),
         ],
         [
-            InlineKeyboardButton("🔔 測試告警通道", callback_data="admin:test_alert"),
-            InlineKeyboardButton("📧 寄送日誌匯總", callback_data="admin:send_logs"),
+            InlineKeyboardButton("測試告警通道", callback_data="admin:test_alert"),
+            InlineKeyboardButton("寄送日誌匯總", callback_data="admin:send_logs"),
         ],
         [
             InlineKeyboardButton(maint_label, callback_data="admin:maint_toggle"),
-            InlineKeyboardButton("🗑️ 重置統計", callback_data="admin:reset_confirm"),
+            InlineKeyboardButton("重置統計", callback_data="admin:reset_confirm"),
         ],
         [
-            InlineKeyboardButton("🩺 全系統自癒檢測", callback_data="admin:heal"),
-            InlineKeyboardButton("🔁 重啟機器人", callback_data="admin:restart_confirm"),
+            InlineKeyboardButton("全系統自癒檢測", callback_data="admin:heal"),
+            InlineKeyboardButton("重啟機器人", callback_data="admin:restart_confirm"),
         ],
         home_row(),
     ]

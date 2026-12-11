@@ -435,7 +435,7 @@ class LLMAutoRepairTests(unittest.TestCase):
              patch.object(self.ai_chat, "report_issue") as mock_report:
             reply = self.ai_chat.ask_llm(1005, "test", keep_history=False)
 
-        self.assertIn("無法連線到 AI 模型服務", reply)
+        self.assertIn("現在連不到問答服務", reply)
         self.assertEqual(mock_report.call_args.args[0], "llm_down")
 
         with patch.object(self.ai_chat, "list_llm_models", return_value=(False, "HTTP 503", set())), \
@@ -1072,12 +1072,13 @@ class TelegramInterfaceV2Tests(unittest.TestCase):
         self.assertIn("臺中市", lines[0])
         self.assertIn("對敏感族群不健康", lines[1])  # worst station AQI 120
         self.assertIn("100", lines[1])  # mean AQI
-        self.assertIn("🕐 更新時間", text)
+        self.assertIn("更新時間", text)
+        self.assertNotIn("🕐", text)
         self.assertIn("2026-12-11 11:00", text)
         self.assertIn("AQI 分級", text)
         # Empty data uses the shared empty-state wording.
         empty = self.api.format_rank_html_v2([])
-        self.assertIn("目前沒有資料", empty)
+        self.assertIn("現在查不到資料", empty)
 
     def test_formatters_v2_share_updated_line(self):
         sites = [
@@ -1097,7 +1098,8 @@ class TelegramInterfaceV2Tests(unittest.TestCase):
                 [dict(sites[0], distance_km=1.2)]),
             self.api.format_detail_html_v2(sites),
         ):
-            self.assertIn("🕐 更新時間", text)
+            self.assertIn("更新時間", text)
+            self.assertNotIn("🕐", text)
             self.assertIn("2026-12-11 11:00", text)
 
     def test_command_list_complete_including_myid(self):
@@ -1110,8 +1112,10 @@ class TelegramInterfaceV2Tests(unittest.TestCase):
     def test_expired_button_handling_present(self):
         bot_src = Path(__file__).with_name("bot.py").read_text(encoding="utf-8")
         self.assertIn("query is too old", bot_src)
-        self.assertIn("已過期", bot_src)
-        self.assertIn("正在取得最新空品", bot_src)
+        self.assertIn("過期了", bot_src)
+        self.assertIn("正在幫你查", bot_src)
+        self.assertNotIn("正在取得最新空品", bot_src)
+        self.assertNotIn("⏰ 這個按鈕已過期", bot_src)
         self.assertIn("def _crumb(", bot_src)
         self.assertIn("USE_NEW_UI", bot_src)
 
@@ -1119,6 +1123,128 @@ class TelegramInterfaceV2Tests(unittest.TestCase):
         for name in ("bot.py", "keyboards.py"):
             src = Path(__file__).with_name(name).read_text(encoding="utf-8")
             self.assertNotIn("⭐", src)
+
+
+class ColloquialWordingTests(unittest.TestCase):
+    """No decorative emoji in the v2 interface, and everyday wording.
+
+    AQI colour dots (green/yellow/orange/red/purple/brown) are kept on
+    purpose: they are the official AQI level colours, shown next to the
+    level word in data displays and in the legend. Everything else
+    decorative (house, pin, clock, trophy, star, scales, test tube,
+    bell, warning, chat, broom, wave, pause, play, trash, plus,
+    keyboard, check-box emoji, refresh, chart, etc.) must be gone
+    from v2 button labels, headers, the updated-time line, and the
+    loading / expired-button messages. Selected states use a plain
+    check mark (U+2713), not a check-box emoji.
+    """
+
+    DECORATIVE = (
+        "🏠", "📍", "📊", "🏆", "★", "⭐", "⚖️", "🧪", "📖", "🔔",
+        "⚠️", "💬", "🧹", "👋", "⏭️", "⏸️", "▶️", "🗑️", "➕",
+        "⌨️", "✅", "🕐", "⏰", "🔄", "📈", "💚", "⏱️", "📥",
+        "📧", "🩺", "🔁", "🆔",
+    )
+
+    def setUp(self):
+        try:
+            import keyboards as kb
+            import aqi_api as api
+        except ImportError as exc:
+            self.skipTest(f"missing test dependency: {exc}")
+        self.kb = kb
+        self.api = api
+
+    @staticmethod
+    def _labels(markup):
+        return [b.text for row in markup.inline_keyboard for b in row]
+
+    def _all_v2_labels(self):
+        kb = self.kb
+        screens = [
+            kb.main_menu_inline_v2(favorites=["高雄市"], home_county="臺中市", last_county="新竹市"),
+            kb.notify_list_inline_v2(1), kb.notify_region_inline_v2(),
+            kb.notify_counties_inline_v2("north"), kb.notify_days_inline_v2({0, 1}),
+            kb.notify_time_inline_v2(), kb.alert_list_inline_v2(1),
+            kb.alert_region_inline_v2("county"), kb.alert_region_inline_v2("station"),
+            kb.alert_counties_inline_v2("south", "county"),
+            kb.alert_stations_inline_v2("臺中市", [{"sitename": "西屯"}]),
+            kb.alert_threshold_inline_v2(), kb.guide_tabs_inline_v2("aqi"),
+            kb.pollutant_menu_inline_v2(), kb.pollutant_menu_inline_v2(county="臺中市", active_key="pm25"),
+            kb.pollutant_region_inline_v2("pm25"), kb.pollutant_counties_inline_v2("pm25", "north"),
+            kb.pollutant_stations_inline_v2("pm25", "臺中市", ["西屯", "豐原"]),
+            kb.pk_step1_inline_v2(), kb.pk_region1_inline_v2("north"),
+            kb.pk_step2_inline_v2("臺北市"), kb.pk_region2_inline_v2("臺北市", "central"),
+            kb.county_action_buttons_v2("臺中市", 1), kb.ai_chat_inline_v2(),
+            kb.home_region_inline(), kb.home_counties_inline("north"),
+            kb.admin_panel_inline_v2(),
+        ]
+        labels = []
+        for markup in screens:
+            labels.extend(self._labels(markup))
+        reply = kb.quick_reply_keyboard_v2(favorites=["高雄市"], home_county="花蓮縣", last_county="新竹市")
+        labels.extend(c.text if hasattr(c, "text") else str(c) for row in reply.keyboard for c in row)
+        return labels
+
+    def test_v2_labels_have_no_decorative_emoji(self):
+        for label in self._all_v2_labels():
+            for emoji in self.DECORATIVE:
+                self.assertNotIn(emoji, label, f"decorative emoji in v2 label: {label!r}")
+
+    def test_v2_selection_mark_is_plain_check_not_emoji(self):
+        days = self._labels(self.kb.notify_days_inline_v2({0}))
+        self.assertTrue(any("✓" in t for t in days))
+        self.assertFalse(any("✅" in t for t in days))
+        pol = self._labels(self.kb.pollutant_menu_inline_v2(active_key="pm25"))
+        self.assertTrue(any("✓" in t for t in pol))
+        self.assertFalse(any("✅" in t for t in pol))
+
+    def test_v2_dashboard_text_has_no_decorative_emoji(self):
+        sites = [
+            {"county": "臺中市", "sitename": "西屯", "aqi": 120.0, "pm25": 45.0,
+             "pm10": 60.0, "o3": 30.0, "o3_8hr": 40.0, "no2": 20.0, "so2": 5.0,
+             "co": 0.5, "pollutant": "細懸浮微粒", "status": "普通",
+             "wind_speed": 2.0, "wind_direc": 90.0, "lat": 24.1, "lon": 120.6,
+             "publishtime": "2026-12-11 11:00"},
+        ]
+        texts = [
+            self.api.format_county_html_v2(sites, sites),
+            self.api.format_rank_html_v2(sites),
+            self.api.format_overview_html_v2(sites),
+            self.api.format_compare_html_v2(sites, sites),
+            self.api.format_favorites_html_v2(["臺中市"], sites),
+            self.api.format_pollutant_html_v2("pm25", sites),
+            self.api.format_nearest_html_v2([dict(sites[0], distance_km=1.2)]),
+            self.api.format_detail_html_v2(sites),
+            self.api.format_scenario_html_v2(sites),
+        ]
+        for text in texts:
+            for emoji in ("🕐", "🏆", "📍", "🧪", "★", "🏠", "⚖️", "📊"):
+                self.assertNotIn(emoji, text, f"decorative emoji in v2 formatter output: {text[:80]!r}")
+
+    def test_v2_colloquial_wording_present(self):
+        bot_src = Path(__file__).with_name("bot.py").read_text(encoding="utf-8")
+        for phrase in (
+            "查一下現在空氣怎麼樣",
+            "等一下，正在幫你查",
+            "這個按鈕過期了，再按一次就好",
+            "想查什麼，點下面",
+            "歡迎回來！你常用的縣市是",
+        ):
+            self.assertIn(phrase, bot_src)
+        kb_src = Path(__file__).with_name("keyboards.py").read_text(encoding="utf-8")
+        for phrase in ("雙城比一比", "問問題", "馬上更新", "今天適合做什麼"):
+            self.assertIn(phrase, kb_src)
+        api_src = Path(__file__).with_name("aqi_api.py").read_text(encoding="utf-8")
+        self.assertIn("現在查不到資料", api_src)
+        self.assertIn("現在空氣怎麼樣", api_src)
+
+    def test_old_v2_emoji_wording_is_gone(self):
+        for name in ("bot.py", "keyboards.py", "aqi_api.py"):
+            src = Path(__file__).with_name(name).read_text(encoding="utf-8")
+            for phrase in ("🏠 主選單", "🕐 更新時間", "正在取得最新空品",
+                           "⏰ 這個按鈕已過期", "📍 北部", "🔔 每週定時通知"):
+                self.assertNotIn(phrase, src, f"old wording still in {name}: {phrase}")
 
 
 class CachePerfTests(unittest.TestCase):

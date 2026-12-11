@@ -513,14 +513,14 @@ def _extract_aqi_context(question: str) -> str:
 def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key:
-        return "尚未設定開源大模型金鑰（LLM_API_KEY），請管理員於雲端環境變數設定後再試。"
+        return "還沒設定好，現在還不能用問答功能。"
 
     now = time.monotonic()
     with _lock:
         prev = _last_call.get(user_id, 0.0)
         if now - prev < COOLDOWN_SEC:
             wait = round(COOLDOWN_SEC - (now - prev), 1)
-            return f"請稍候 {wait} 秒再提問。"
+            return f"先等 {wait} 秒再問一次。"
         _last_call[user_id] = now
         if len(_histories) > MAX_USERS_IN_MEM or len(_last_call) > MAX_USERS_IN_MEM * 2:
             _prune_memory_locked(now)
@@ -623,7 +623,7 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
             last_detail or "未知錯誤",
             f"已自動嘗試 {len(candidates)} 個備援模型",
         )
-        return f"無法連線到 AI 模型服務{detail_hint}，請稍後再試或檢查 Render 的 LLM_API_KEY。"
+        return f"現在連不到問答服務，晚點再試一次。"
 
     changed, prev_active = _promote_active_model(succeeded_model)
     if changed and failed_models and succeeded_model != primary_model:

@@ -1,5 +1,6 @@
-requests
-matplotlib
-python-dotenv
-python-telegram-bot>=21
-tornado>=6.4
+requests==2.34.2
+matplotlib==3.11.2
+numpy==2.5.5
+python-dotenv==1.2.4
+python-telegram-bot==22.8
+tornado==6.6.2

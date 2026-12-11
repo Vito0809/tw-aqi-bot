@@ -137,10 +137,10 @@ def get_total_schedule_count() -> int:
 def add_schedule(user_id: int, county: str, days: list[int], time_str: str) -> tuple[bool, str, dict | None]:
     norm_time = parse_time_str(time_str)
     if not norm_time:
-        return False, "時間格式錯誤，請輸入 24 小時制（例：07:30 或 18:00）。", None
+        return False, "時間打錯了，請用 24 小時制，像 07:30 或 18:00 這樣。", None
     clean_days = sorted(set(d for d in days if 0 <= d <= 6))
     if not clean_days:
-        return False, "請至少勾選一天。", None
+        return False, "至少要選一天喔。", None
 
     path = get_schedules_path()
     uid = str(user_id)
@@ -148,7 +148,7 @@ def add_schedule(user_id: int, county: str, days: list[int], time_str: str) -> t
         data = _load_locked(path)
         items = data.setdefault(uid, [])
         if len(items) >= MAX_SCHEDULES_PER_USER:
-            return False, f"每位使用者最多可設定 {MAX_SCHEDULES_PER_USER} 組排程，請先刪除舊排程。", None
+            return False, f"一個人最多只能設 {MAX_SCHEDULES_PER_USER} 組排程，先刪掉舊的再加。", None
         entry = {
             "id": uuid.uuid4().hex[:6],
             "county": county,
@@ -160,7 +160,7 @@ def add_schedule(user_id: int, county: str, days: list[int], time_str: str) -> t
         items.append(entry)
         snapshot = {k: [dict(x) for x in v] for k, v in data.items()}
     _save_safe(path, snapshot)
-    return True, "已新增定時通知！", entry
+    return True, "定時通知設好了！", entry
 
 
 def toggle_schedule(user_id: int, sched_id: str) -> dict | None:
@@ -311,7 +311,7 @@ def add_alert(
     threshold: int,
 ) -> tuple[bool, str, dict | None]:
     if target_type not in ("county", "station"):
-        return False, "預警對象類型無效，請選擇縣市或測站。", None
+        return False, "要選縣市或測站才行，再選一次。", None
     clean_target = target.strip()
     if not clean_target:
         return False, "預警對象不可為空。", None
@@ -338,7 +338,7 @@ def add_alert(
             if len(items) >= MAX_ALERTS_PER_USER:
                 return (
                     False,
-                    f"每位使用者最多可設定 {MAX_ALERTS_PER_USER} 組預警規則，請先刪除舊規則。",
+                    f"一個人最多只能設 {MAX_ALERTS_PER_USER} 組提醒，先刪掉舊的再加。",
                     None,
                 )
             updated = {
@@ -355,7 +355,7 @@ def add_alert(
             snapshot = {k: [dict(x) for x in v] for k, v in data.items()}
     _save_alerts_safe(path, snapshot)
     kind_label = "測站" if target_type == "station" else "縣市"
-    return True, f"已設定 {kind_label}「{clean_target}」AQI >= {threshold} 主動預警。", updated
+    return True, f"好了，{kind_label}「{clean_target}」AQI 超過 {threshold} 就會提醒你。", updated
 
 
 def toggle_alert(user_id: int, alert_id: str) -> dict | None:

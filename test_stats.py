@@ -861,9 +861,9 @@ class ModularArchitectureTests(unittest.TestCase):
 
     def test_dockerfile_copies_modular_files(self):
         df_src = Path(__file__).with_name("Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("keyboards.py", df_src)
-        self.assertIn("admin.py", df_src)
-        self.assertIn("bot.py", df_src)
+        # A wildcard copy covers every module, so a new file can never be
+        # silently left out of the image the way an explicit list can.
+        self.assertIn("COPY *.py", df_src)
 
 
 
@@ -920,6 +920,159 @@ class ReliabilityAndAsyncTests(unittest.TestCase):
         ci_text = ci_file.read_text(encoding="utf-8")
         self.assertIn("python -m py_compile *.py", ci_text)
         self.assertIn("python -m unittest test_stats.py -v", ci_text)
+
+
+class CachePerfTests(unittest.TestCase):
+    """Tests for the fetch / chart / storage caching added in this change."""
+
+    def setUp(self):
+        try:
+            import aqi_api
+            import chart
+            import scheduler
+        except ImportError as exc:
+            self.skipTest(f"missing test dependency: {exc}")
+        self.aqi_api = aqi_api
+        self.chart = chart
+        self.scheduler = scheduler
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_env = {
+            k: os.environ.get(k) for k in ("DATA_DIR", "MOENV_API_KEY", "GIST_ID", "GIST_TOKEN")
+        }
+        os.environ["DATA_DIR"] = self._tmp.name
+        os.environ["MOENV_API_KEY"] = "test-moenv-key"
+        os.environ.pop("GIST_ID", None)
+        os.environ.pop("GIST_TOKEN", None)
+        aqi_api.clear_cache()
+        chart.clear_chart_cache()
+        scheduler.reset_cache()
+        storage.reset_cache()
+
+    def tearDown(self):
+        self.aqi_api.clear_cache()
+        self.chart.clear_chart_cache()
+        self.scheduler.reset_cache()
+        storage.reset_cache()
+        for k, v in self._old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self._tmp.cleanup()
+
+    def _ok_resp(self, publishtime="2026-12-09 10:00"):
+        class _OkResp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "records": [
+                        {
+                            "sitename": "中山",
+                            "county": "臺北市",
+                            "aqi": "42",
+                            "pm25": "11",
+                            "status": "良好",
+                            "publishtime": publishtime,
+                        },
+                        {
+                            "sitename": "西屯",
+                            "county": "臺中市",
+                            "aqi": "55",
+                            "pm25": "16",
+                            "status": "普通",
+                            "publishtime": publishtime,
+                        },
+                    ]
+                }
+
+        return _OkResp()
+
+    def test_fetch_all_single_flight_under_concurrency(self):
+        import threading
+        import time
+
+        calls = {"n": 0}
+
+        def slow_get(*args, **kwargs):
+            calls["n"] += 1
+            time.sleep(0.3)
+            return self._ok_resp()
+
+        results = []
+        with patch.object(self.aqi_api.requests, "get", side_effect=slow_get):
+            threads = [
+                threading.Thread(target=lambda: results.append(self.aqi_api.fetch_all()))
+                for _ in range(5)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=30)
+        self.assertEqual(len(results), 5)
+        self.assertEqual(calls["n"], 1)
+        for res in results:
+            self.assertEqual(len(res), 2)
+
+    def test_fetch_ttl_and_snapshot_only_on_publishtime_change(self):
+        self.assertEqual(self.aqi_api.CACHE_TTL, 600)
+        snap = Path(self._tmp.name) / "aqi_cache_snapshot.json"
+        with patch.object(self.aqi_api.requests, "get", return_value=self._ok_resp("2026-12-09 10:00")):
+            self.aqi_api.fetch_all(force=True)
+        self.assertTrue(snap.exists())
+        first_mtime = snap.stat().st_mtime_ns
+
+        # Same publish time: the snapshot must not be rewritten.
+        with patch.object(self.aqi_api.requests, "get", return_value=self._ok_resp("2026-12-09 10:00")):
+            self.aqi_api.fetch_all(force=True)
+        self.assertEqual(snap.stat().st_mtime_ns, first_mtime)
+
+        # New publish time: the snapshot is rewritten with the new data.
+        with patch.object(self.aqi_api.requests, "get", return_value=self._ok_resp("2026-12-09 11:00")):
+            self.aqi_api.fetch_all(force=True)
+        self.assertIn("2026-12-09 11:00", snap.read_text(encoding="utf-8"))
+
+    def test_chart_cache_hit_and_invalidation(self):
+        sites = [
+            {"county": "臺北市", "sitename": "中山", "aqi": 42, "pm25": 11.0, "publishtime": "2026-12-09 10:00"},
+            {"county": "臺中市", "sitename": "西屯", "aqi": 55, "pm25": 16.0, "publishtime": "2026-12-09 10:00"},
+        ]
+        buf1 = self.chart.make_overview_chart(sites)
+        buf2 = self.chart.make_overview_chart(sites)
+        self.assertEqual(buf1.getvalue(), buf2.getvalue())
+        info = self.chart.get_chart_cache_info()
+        self.assertEqual(info["entries"], 1)
+        self.assertGreaterEqual(info["hits"], 1)
+
+        changed = [dict(s, aqi=90) for s in sites]
+        buf3 = self.chart.make_overview_chart(changed)
+        self.assertNotEqual(buf3.getvalue(), buf1.getvalue())
+        self.assertEqual(self.chart.get_chart_cache_info()["entries"], 2)
+
+    def test_storage_cache_serves_reads_and_picks_up_external_writes(self):
+        storage.toggle_favorite(501, "臺中市")
+        # With the cache primed, reads must not touch the disk at all.
+        with patch.object(Path, "read_text", side_effect=AssertionError("disk read")):
+            self.assertEqual(storage.get_favorites(501), ["臺中市"])
+            self.assertEqual(storage.get_ai_chat_users(), set())
+        # A file replaced on disk (cloud restore / self-heal) is picked up.
+        (Path(self._tmp.name) / "favorites.json").write_text(
+            '{"999": ["高雄市"]}', encoding="utf-8"
+        )
+        self.assertEqual(storage.get_favorites(999), ["高雄市"])
+        self.assertEqual(storage.get_favorites(501), [])
+
+    def test_scheduler_cache_picks_up_external_writes(self):
+        ok, _, _ = self.scheduler.add_schedule(111, "臺北市", [0], "08:00")
+        self.assertTrue(ok)
+        (Path(self._tmp.name) / "schedules.json").write_text(
+            '{"777": [{"id": "abc123", "county": "高雄市", "days": [1], "time": "09:00", "enabled": true, "last_sent": ""}]}',
+            encoding="utf-8",
+        )
+        self.assertEqual(len(self.scheduler.get_user_schedules(777)), 1)
+        self.assertEqual(self.scheduler.get_user_schedules(777)[0]["county"], "高雄市")
+        self.assertEqual(self.scheduler.get_user_schedules(111), [])
 
 
 if __name__ == "__main__":

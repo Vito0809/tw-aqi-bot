@@ -24,8 +24,18 @@ DAY_NAMES = ["一", "二", "三", "四", "五", "六", "日"]
 _lock = threading.Lock()
 _cache: dict | None = None
 _loaded_path: Path | None = None
+_cache_sig: tuple[int, int] | None = None
 _alerts_cache: dict | None = None
 _alerts_loaded_path: Path | None = None
+_alerts_sig: tuple[int, int] | None = None
+
+
+def _file_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 def get_schedules_path() -> Path:
@@ -37,17 +47,20 @@ def get_alerts_path() -> Path:
 
 
 def reset_cache() -> None:
-    global _cache, _loaded_path, _alerts_cache, _alerts_loaded_path
+    global _cache, _loaded_path, _cache_sig, _alerts_cache, _alerts_loaded_path, _alerts_sig
     with _lock:
         _cache = None
         _loaded_path = None
+        _cache_sig = None
         _alerts_cache = None
         _alerts_loaded_path = None
+        _alerts_sig = None
 
 
 def _load_locked(path: Path) -> dict:
-    global _cache, _loaded_path
-    if _cache is not None and _loaded_path == path:
+    global _cache, _loaded_path, _cache_sig
+    sig = _file_sig(path)
+    if _cache is not None and _loaded_path == path and _cache_sig == sig:
         return _cache
     data: dict = {}
     if path.exists():
@@ -59,16 +72,21 @@ def _load_locked(path: Path) -> dict:
             logger.warning("讀取排程檔失敗：%s", exc)
     _cache = data
     _loaded_path = path
+    _cache_sig = sig
     return _cache
 
 
 def _save_safe(path: Path, snapshot: dict) -> bool:
+    global _cache, _loaded_path, _cache_sig
     try:
         content = json.dumps(snapshot, ensure_ascii=False, indent=2)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(content, encoding="utf-8")
         os.replace(tmp, path)
+        if _loaded_path == path:
+            _cache = snapshot
+            _cache_sig = _file_sig(path)
         push_file_async("schedules.json", content)
         return True
     except Exception as exc:
@@ -225,8 +243,9 @@ def disable_user_schedules(user_id: int) -> int:
         _save_safe(path, snapshot)
     return disabled
 def _load_alerts_locked(path: Path) -> dict:
-    global _alerts_cache, _alerts_loaded_path
-    if _alerts_cache is not None and _alerts_loaded_path == path:
+    global _alerts_cache, _alerts_loaded_path, _alerts_sig
+    sig = _file_sig(path)
+    if _alerts_cache is not None and _alerts_loaded_path == path and _alerts_sig == sig:
         return _alerts_cache
     data: dict = {}
     if path.exists():
@@ -238,16 +257,21 @@ def _load_alerts_locked(path: Path) -> dict:
             logger.warning("讀取預警規則檔失敗：%s", exc)
     _alerts_cache = data
     _alerts_loaded_path = path
+    _alerts_sig = sig
     return _alerts_cache
 
 
 def _save_alerts_safe(path: Path, snapshot: dict) -> bool:
+    global _alerts_cache, _alerts_loaded_path, _alerts_sig
     try:
         content = json.dumps(snapshot, ensure_ascii=False, indent=2)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(content, encoding="utf-8")
         os.replace(tmp, path)
+        if _alerts_loaded_path == path:
+            _alerts_cache = snapshot
+            _alerts_sig = _file_sig(path)
         push_file_async("alerts.json", content)
         return True
     except Exception as exc:

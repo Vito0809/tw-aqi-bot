@@ -35,8 +35,16 @@ def _http_get(*args, **kwargs):
 
 _CACHE = {"ts": 0.0, "data": [], "stale": False}
 _CACHE_LOCK = threading.Lock()
-CACHE_TTL = 60
+# One in-flight upstream fetch at a time. Threads that arrive while a fetch
+# is running wait for it instead of starting a duplicate request.
+_FETCH_LOCK = threading.Lock()
+# Data is published hourly, so a 10 minute TTL is plenty and keeps the
+# upstream request rate low even with many concurrent users.
+CACHE_TTL = 600
 STALE_MAX_AGE = 3 * 3600
+# publishtime of the data last written to the disk snapshot. The snapshot is
+# only rewritten when this changes, not on every successful fetch.
+_LAST_SNAPSHOT_PUBTIME: str | None = None
 
 
 def _get_api_key() -> str:
@@ -49,7 +57,16 @@ def _snapshot_path() -> Path:
     return base / "aqi_cache_snapshot.json"
 
 
+def _snapshot_pubtime(data: list[dict]) -> str:
+    return (data[0].get("publishtime") or "") if data else ""
+
+
 def _save_disk_snapshot(ts: float, data: list[dict]) -> None:
+    global _LAST_SNAPSHOT_PUBTIME
+    pubtime = _snapshot_pubtime(data)
+    # Skip the rewrite when the snapshot already holds this publish time.
+    if pubtime and pubtime == _LAST_SNAPSHOT_PUBTIME and _snapshot_path().exists():
+        return
     try:
         path = _snapshot_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -57,11 +74,13 @@ def _save_disk_snapshot(ts: float, data: list[dict]) -> None:
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(payload, encoding="utf-8")
         os.replace(tmp, path)
+        _LAST_SNAPSHOT_PUBTIME = pubtime
     except OSError:
         pass
 
 
 def _load_disk_snapshot(max_age: float = STALE_MAX_AGE) -> tuple[float, list[dict]] | None:
+    global _LAST_SNAPSHOT_PUBTIME
     path = _snapshot_path()
     if not path.exists():
         return None
@@ -75,6 +94,7 @@ def _load_disk_snapshot(max_age: float = STALE_MAX_AGE) -> tuple[float, list[dic
             return None
         if ts <= 0 or (time.time() - ts) >= max_age:
             return None
+        _LAST_SNAPSHOT_PUBTIME = _snapshot_pubtime(data)
         return ts, data
     except (OSError, ValueError, TypeError):
         try:
@@ -144,20 +164,92 @@ def clear_cache() -> None:
         _CACHE["stale"] = False
 
 
-def fetch_all(force: bool = False) -> list[dict]:
-    now = time.time()
-    if not force and _CACHE["data"] and (now - _CACHE["ts"] < CACHE_TTL):
+def _cache_fresh(force: bool) -> list[dict] | None:
+    """Return cached data if it is fresh, else None. Short lock only."""
+    if force:
+        return None
+    with _CACHE_LOCK:
+        if _CACHE["data"] and (time.time() - _CACHE["ts"] < CACHE_TTL):
+            _CACHE["stale"] = False
+            return _CACHE["data"]
+    return None
+
+
+def _store_fresh(ts: float, parsed: list[dict]) -> None:
+    """Store a fresh fetch. Only the cache update holds the lock; the disk
+    snapshot write and chart warm-up happen outside it."""
+    with _CACHE_LOCK:
+        _CACHE["ts"] = ts
+        _CACHE["data"] = parsed
         _CACHE["stale"] = False
-        return _CACHE["data"]
+    _save_disk_snapshot(ts, parsed)
+    _warm_shared_charts(parsed)
+
+
+def _warm_shared_charts(parsed: list[dict]) -> None:
+    """Pre-render the charts every user shares (overview, ranking) when the
+    data actually changes, so the first user after a refresh gets a cache
+    hit instead of paying the render cost. Never breaks the fetch."""
+    try:
+        from chart import warm_shared_charts
+
+        warm_shared_charts(parsed)
+    except Exception:
+        logger.debug("圖表預渲染失敗（不影響空品快取）", exc_info=True)
+
+
+def _stale_fallback() -> list[dict] | None:
+    with _CACHE_LOCK:
+        cached = list(_CACHE["data"]) if _CACHE["data"] else []
+        cached_ts = _CACHE["ts"]
+    if cached and (time.time() - cached_ts < STALE_MAX_AGE):
+        with _CACHE_LOCK:
+            _CACHE["stale"] = True
+        return cached
+    snap = _load_disk_snapshot(STALE_MAX_AGE)
+    if snap is not None:
+        snap_ts, snap_data = snap
+        with _CACHE_LOCK:
+            _CACHE["ts"] = snap_ts
+            _CACHE["data"] = snap_data
+            _CACHE["stale"] = True
+        logger.warning("環境部 API 暫時無法連線，已自動改用本機磁碟快照降級服務（%d 站）", len(snap_data))
+        return snap_data
+    return None
+
+
+def fetch_all(force: bool = False) -> list[dict]:
+    fresh = _cache_fresh(force)
+    if fresh is not None:
+        return fresh
     api_key = _get_api_key()
     if not api_key:
         raise RuntimeError("找不到 MOENV_API_KEY，請檢查 .env 檔")
 
-    with _CACHE_LOCK:
-        now = time.time()
-        if not force and _CACHE["data"] and (now - _CACHE["ts"] < CACHE_TTL):
-            _CACHE["stale"] = False
-            return _CACHE["data"]
+    entered_at = time.time()
+    if not _FETCH_LOCK.acquire(blocking=False):
+        # Another thread is already fetching: wait for it instead of
+        # firing a duplicate upstream request, then use its result.
+        wait_started = time.monotonic()
+        for _ in range(300):
+            time.sleep(0.1)
+            with _CACHE_LOCK:
+                if _CACHE["data"] and _CACHE["ts"] >= entered_at:
+                    _CACHE["stale"] = False
+                    return _CACHE["data"]
+            if time.monotonic() - wait_started > 30:
+                break
+        fallback = _stale_fallback()
+        if fallback is not None:
+            return fallback
+        raise requests.Timeout("環境部 API 回應逾時（另一請求仍在進行中）")
+
+    try:
+        # Re-check under the fetch lock: a previous fetch may have
+        # refreshed the cache while we were waiting to acquire it.
+        fresh = _cache_fresh(force)
+        if fresh is not None:
+            return fresh
 
         last_err = None
         backoff_delays = (0.6, 1.5)
@@ -173,31 +265,21 @@ def fetch_all(force: bool = False) -> list[dict]:
                 records = raw["records"] if isinstance(raw, dict) else raw
                 parsed = [_parse_record(r) for r in records]
                 if parsed:
-                    ts = time.time()
-                    _CACHE["ts"] = ts
-                    _CACHE["data"] = parsed
-                    _CACHE["stale"] = False
-                    _save_disk_snapshot(ts, parsed)
+                    _store_fresh(time.time(), parsed)
                     return parsed
             except (requests.RequestException, ValueError) as exc:
                 last_err = exc
                 if attempt < len(backoff_delays):
                     time.sleep(backoff_delays[attempt])
 
-        if _CACHE["data"] and (time.time() - _CACHE["ts"] < STALE_MAX_AGE):
-            _CACHE["stale"] = True
-            return _CACHE["data"]
-
-        snap = _load_disk_snapshot(STALE_MAX_AGE)
-        if snap is not None:
-            snap_ts, snap_data = snap
-            _CACHE["ts"] = snap_ts
-            _CACHE["data"] = snap_data
-            _CACHE["stale"] = True
-            logger.warning("環境部 API 暫時無法連線，已自動改用本機磁碟快照降級服務（%d 站）", len(snap_data))
-            return snap_data
+        fallback = _stale_fallback()
+        if fallback is not None:
+            return fallback
 
         raise last_err or requests.Timeout("環境部 API 回應逾時")
+    finally:
+        _FETCH_LOCK.release()
+
 
 
 def heal_moenv_api(force: bool = False) -> dict[str, object]:

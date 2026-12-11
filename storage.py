@@ -7,6 +7,13 @@ from cloud_sync import push_file_async
 
 _lock = threading.Lock()
 
+# In-memory copy of favorites.json, validated against the file on disk.
+# Reads are dict lookups; the file is only re-read when it changed on disk
+# (e.g. restored from cloud backup or repaired by the self-heal pass).
+_cache: dict | None = None
+_cache_path: Path | None = None
+_cache_sig: tuple[int, int] | None = None
+
 
 def _db_path() -> Path:
     custom = os.getenv("DATA_DIR", "").strip()
@@ -14,17 +21,44 @@ def _db_path() -> Path:
     return base / "favorites.json"
 
 
-def _load_locked() -> dict:
-    path = _db_path()
-    if not path.exists():
-        return {}
+def reset_cache() -> None:
+    global _cache, _cache_path, _cache_sig
+    with _lock:
+        _cache = None
+        _cache_path = None
+        _cache_sig = None
+
+
+def _file_sig(path: Path) -> tuple[int, int] | None:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return {}
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _load_locked() -> dict:
+    global _cache, _cache_path, _cache_sig
+    path = _db_path()
+    sig = _file_sig(path)
+    if _cache is not None and _cache_path == path and _cache_sig == sig:
+        return _cache
+    data: dict = {}
+    if sig is not None:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                data = raw
+        except (json.JSONDecodeError, OSError):
+            data = {}
+    _cache = data
+    _cache_path = path
+    _cache_sig = sig
+    return _cache
 
 
 def _save_locked(data: dict):
+    global _cache, _cache_path, _cache_sig
     try:
         content = json.dumps(data, ensure_ascii=False, indent=2)
         path = _db_path()
@@ -32,6 +66,9 @@ def _save_locked(data: dict):
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(content, encoding="utf-8")
         os.replace(tmp, path)
+        _cache = data
+        _cache_path = path
+        _cache_sig = _file_sig(path)
         push_file_async("favorites.json", content)
     except OSError:
         pass

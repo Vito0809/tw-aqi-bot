@@ -1,6 +1,7 @@
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+import ctypes
 import gc
 import html
 import logging
@@ -33,6 +34,8 @@ def _http_post(*args, **kwargs):
 
 TW_TZ = timezone(timedelta(hours=8))
 ALERT_COOLDOWN_SEC = 600.0
+# 自我修復／系統巡檢告警專用冷卻：同一問題 6 小時內只發一次，避免每 30 分鐘巡檢就重複轟炸
+SYSTEM_ALERT_COOLDOWN_SEC = 6 * 3600.0
 DEFAULT_DIGEST_HOURS = 6.0
 _NOISY_LOGGERS = ("httpx", "httpcore", "tornado.access")
 
@@ -199,7 +202,8 @@ def report_issue(
         now = time.monotonic()
         with _lock:
             prev = _last_sent.get(category, 0.0)
-            if now - prev < ALERT_COOLDOWN_SEC:
+            cooldown = SYSTEM_ALERT_COOLDOWN_SEC if category in {"system_repaired", "system_health"} else ALERT_COOLDOWN_SEC
+            if now - prev < cooldown:
                 return None
             _last_sent[category] = now
         t = threading.Thread(target=_dispatch, args=(title, detail, action), daemon=True)
@@ -340,7 +344,7 @@ def get_memory_rss_mb() -> float | None:
     return None
 
 
-def heal_memory_usage(warn_mb: float = 380.0, critical_mb: float = 450.0) -> dict[str, object]:
+def heal_memory_usage(warn_mb: float = 435.0, critical_mb: float = 470.0) -> dict[str, object]:
     rss = get_memory_rss_mb()
     if rss is None:
         return {
@@ -359,6 +363,10 @@ def heal_memory_usage(warn_mb: float = 380.0, critical_mb: float = 450.0) -> dic
             "action": "",
         }
     gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
     after = get_memory_rss_mb()
     after_val = after if after is not None else rss
     freed = max(0.0, round(rss - after_val, 1))
@@ -369,6 +377,16 @@ def heal_memory_usage(warn_mb: float = 380.0, critical_mb: float = 450.0) -> dic
             "rss_mb": after_val,
             "detail": f"容器記憶體偏高（{after_val:.1f} MB，接近 Render 512 MB 上限）",
             "action": f"已執行 GC 釋放 {freed:.1f} MB，建議觀察或重啟釋放記憶體",
+        }
+    if freed < 1.0 or after_val >= warn_mb:
+        # GC 沒真的回收、或回收後仍在警戒值以上：不算修復成功，
+        # 只回報狀態，不要觸發「已自動完成自我修復」告警。
+        return {
+            "ok": True,
+            "repaired": False,
+            "rss_mb": after_val,
+            "detail": f"容器記憶體偏高但穩定（{after_val:.1f} MB / 512 MB），GC 回收 {freed:.1f} MB",
+            "action": "",
         }
     return {
         "ok": True,

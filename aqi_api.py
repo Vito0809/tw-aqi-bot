@@ -1,9 +1,4 @@
-# Interface notes:
-# - The format_*_html functions below are the LEGACY interface. They are kept
-#   intact for now and will be removed in a separate follow-up only after the
-#   new interface is confirmed.
-# - The new interface lives in the "NEW INTERFACE (v2)" section at the end of
-#   this file (format_*_html_v2). bot.py wires the v2 formatters in.
+# Legacy format_*_html kept until v2 formatters below are finalized.
 import html
 import json
 import logging
@@ -824,15 +819,7 @@ def format_pollutant_html(
     ])
 
 
-# ---------------------------------------------------------------------------
-# NEW INTERFACE (v2) — active path, wired in from bot.py.
-# Shared style for every result screen:
-#   * header first: AQI / level up front, then one shared updated-time line
-#   * AQI_LEGEND on ranking / overview / compare / county screens
-#   * one shared empty-state wording everywhere
-# Legacy format_*_html functions above are kept intact; delete them only
-# after the new interface is confirmed.
-# ---------------------------------------------------------------------------
+# Active v2 formatters wired into bot.py.
 
 AQI_LEGEND = "🟢 良好　🟡 普通　🟠 敏感族群　🔴 不健康　🟣 非常不健康　🟤 危害"
 

@@ -1,10 +1,4 @@
-# Interface notes:
-# - The builders below (main_menu_inline, quick_reply_keyboard, ...) are the
-#   LEGACY interface. They are kept intact for now and will be removed in a
-#   separate follow-up only after the new interface is confirmed.
-# - The new interface lives in the "NEW INTERFACE (v2)" section at the end of
-#   this file. bot.py wires the v2 builders in; the legacy builders stay
-#   defined but are no longer the active path.
+# Legacy builders kept until v2 builders below are finalized.
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -414,13 +408,7 @@ def admin_panel_inline(maintenance_enabled: bool = False) -> InlineKeyboardMarku
     ])
 
 
-# ---------------------------------------------------------------------------
-# NEW INTERFACE (v2) — active path, wired in from bot.py.
-# Every v2 screen ends with a consistent back / home row:
-#   [‹ 返回 ...] [主選單]   (callback "menu" always returns to the main menu)
-# Personal quick chips (home county / favorites / last county) come first.
-# Legacy builders above are kept intact; delete them only after confirmation.
-# ---------------------------------------------------------------------------
+# Active v2 keyboard builders wired into bot.py.
 
 BACK_LABEL = "‹ 返回"
 HOME_LABEL = "主選單"
@@ -489,9 +477,7 @@ def _personal_chip_rows(favorites, home_county, last_county) -> list:
 def main_menu_inline_v2(user_id: int | None = None, favorites=None, home_county=None, last_county=None) -> InlineKeyboardMarkup:
     favs, home, last = _load_personal(user_id, favorites, home_county, last_county)
     rows = []
-    # Section 1 — personal: home county, favorites, most recent county first.
     rows.extend(_personal_chip_rows(favs, home, last))
-    # Section 2 — quick checks.
     rows.append([
         InlineKeyboardButton("全臺總覽", callback_data="overview"),
         InlineKeyboardButton("紅黑榜", callback_data="rank"),
@@ -500,7 +486,6 @@ def main_menu_inline_v2(user_id: int | None = None, favorites=None, home_county=
         InlineKeyboardButton("我的關注", callback_data="favs"),
         InlineKeyboardButton("雙城比一比", callback_data="pk_pick1"),
     ])
-    # Section 3 — browse by region.
     rows.append([
         InlineKeyboardButton("北部", callback_data="region:north"),
         InlineKeyboardButton("中部", callback_data="region:central"),
@@ -509,17 +494,14 @@ def main_menu_inline_v2(user_id: int | None = None, favorites=None, home_county=
         InlineKeyboardButton("南部", callback_data="region:south"),
         InlineKeyboardButton("東部與離島", callback_data="region:east_island"),
     ])
-    # Section 4 — pollutant + guide.
     rows.append([
         InlineKeyboardButton("查污染物", callback_data="pol_menu"),
         InlineKeyboardButton("空品小百科", callback_data="guide:aqi"),
     ])
-    # Section 5 — notifications + alerts.
     rows.append([
         InlineKeyboardButton("每週定時通知", callback_data="ntf:list"),
         InlineKeyboardButton("空品變差提醒", callback_data="alt:list"),
     ])
-    # Section 6 — chat.
     rows.append([InlineKeyboardButton("問問題", callback_data="ai:open")])
     return InlineKeyboardMarkup(rows)
 

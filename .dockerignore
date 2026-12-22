@@ -11,3 +11,4 @@ assets
 *.csv
 *.log
 test_stats.py
+scripts

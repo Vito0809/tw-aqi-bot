@@ -122,6 +122,12 @@ python3 -m unittest test_stats.py -v
 
 測試涵蓋使用統計跨日與 CSV 匯出、每週排程、自訂縣市／測站 AQI 閾值預警與防洗版遲滯冷卻、AI 模型熔斷／備援／主動探測與主模型恢復、環境部 API 磁碟快照降級、容器 JSON 損毀隔離與 Gist 還原、Gist 失敗重排補送、容器記憶體 GC 自癒，以及封鎖用戶排程與預警自動停用。
 
+### AI 檢查與修補提案（先確認再改 GitHub）
+
+- **唯讀提案（`.github/workflows/ai_autofix.yml`）**：當 `CI` 失敗、Issue 加上 `ai-fix` 標籤，或手動觸發時，會由 `scripts/ai_autofix.py` 呼叫模型分析錯誤、於暫存環境套用最小修改並跑過完整測試。此流程僅有 `contents: read` 權限，**不會修改 GitHub 程式碼或自動推分支**，只將診斷與 diff 存為 artifact 並通知管理員。
+- **人工確認套用（`.github/workflows/ai_apply_fix.yml`）**：確認提案內容沒問題後，手動執行 **Actions → AI Apply Fix**，填入提案的 `run_id` 與 `confirm: YES`，才會建立新分支並開啟 **Draft PR** 供最後審核合併（不直接推送 `main`）。
+- **需設定的 GitHub Secrets**：`LLM_API_KEY`（必填）；選填 `LLM_BASE_URL`、`LLM_MODEL`、`TELEGRAM_TOKEN`、`ADMIN_USER_ID`。
+
 ## 隱私、資料安全與授權
 
 - **最小資料蒐集**：不儲存姓名、Telegram 帳號、手機號碼或一般對話紀錄；GPS 經緯度僅於記憶體中即時計算距離後即釋放。

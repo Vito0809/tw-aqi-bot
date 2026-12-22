@@ -1,0 +1,78 @@
+name: AI Apply Fix
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run ID of the verified AI Autofix Proposal"
+        required: true
+        type: string
+      confirm:
+        description: "Type YES to confirm creating a Draft PR"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+jobs:
+  apply:
+    if: inputs.confirm == 'YES'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download approved proposal artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROPOSAL_RUN_ID: ${{ inputs.run_id }}
+        run: gh run download "$PROPOSAL_RUN_ID" -n ai-fix-proposal -D proposal_in
+
+      - name: Verify proposal passed checks and apply on new branch
+        env:
+          PROPOSAL_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          python - <<'PY'
+          import json, sys
+          meta = json.loads(open("proposal_in/summary.json", encoding="utf-8").read())
+          if not meta.get("ok"):
+              print("Proposal did not pass checks; refusing to apply.", file=sys.stderr)
+              raise SystemExit(1)
+          PY
+          BRANCH="ai-fix/${PROPOSAL_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git apply --check proposal_in/fix.patch
+          git apply proposal_in/fix.patch
+          python -m py_compile *.py
+          python -m unittest test_stats.py
+          git add -u
+          git commit -m "fix: apply approved AI proposal #${PROPOSAL_RUN_ID}"
+          git push origin "$BRANCH"
+          echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
+
+      - name: Open Draft PR for final review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROPOSAL_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          gh pr create --draft \
+            --base main \
+            --head "$BRANCH" \
+            --title "AI 修補提案 #${PROPOSAL_RUN_ID}" \
+            --body-file proposal_in/report.md

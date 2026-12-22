@@ -48,23 +48,14 @@ from aqi_api import (
     aqi_level_info,
     fetch_all,
     find_nearest_stations,
-    format_compare_html,
     format_compare_html_v2,
-    format_county_html,
     format_county_html_v2,
-    format_detail_html,
     format_detail_html_v2,
-    format_favorites_html,
     format_favorites_html_v2,
-    format_nearest_html,
     format_nearest_html_v2,
-    format_overview_html,
     format_overview_html_v2,
-    format_pollutant_html,
     format_pollutant_html_v2,
-    format_rank_html,
     format_rank_html_v2,
-    format_scenario_html,
     format_scenario_html_v2,
     is_using_stale_cache,
     normalize_county,
@@ -80,53 +71,30 @@ from chart import (
 )
 from cloud_sync import flush_now, heal_local_storage, is_cloud_sync_enabled, pull_all_from_gist
 from keyboards import (
-    ai_chat_inline,
     ai_chat_inline_v2,
-    alert_counties_inline,
     alert_counties_inline_v2,
-    alert_list_inline,
     alert_list_inline_v2,
-    alert_region_inline,
     alert_region_inline_v2,
-    alert_stations_inline,
     alert_stations_inline_v2,
-    alert_threshold_inline,
     alert_threshold_inline_v2,
-    county_action_buttons,
     county_action_buttons_v2,
-    guide_tabs_inline,
     guide_tabs_inline_v2,
     home_counties_inline,
     home_region_inline,
-    main_menu_inline,
     main_menu_inline_v2,
-    notify_counties_inline,
     notify_counties_inline_v2,
-    notify_days_inline,
     notify_days_inline_v2,
-    notify_list_inline,
     notify_list_inline_v2,
-    notify_region_inline,
     notify_region_inline_v2,
-    notify_time_inline,
     notify_time_inline_v2,
-    pk_region1_inline,
     pk_region1_inline_v2,
-    pk_region2_inline,
     pk_region2_inline_v2,
-    pk_step1_inline,
     pk_step1_inline_v2,
-    pk_step2_inline,
     pk_step2_inline_v2,
-    pollutant_counties_inline,
     pollutant_counties_inline_v2,
-    pollutant_menu_inline,
     pollutant_menu_inline_v2,
-    pollutant_region_inline,
     pollutant_region_inline_v2,
-    pollutant_stations_inline,
     pollutant_stations_inline_v2,
-    quick_reply_keyboard,
     quick_reply_keyboard_v2,
 )
 from monitor import (
@@ -642,39 +610,29 @@ async def send_favorites(target_msg, user_id: int):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    if USE_NEW_UI:
-        home = await asyncio.to_thread(get_home_county, user_id)
-        if home is None:
-            welcome = (
-                "<b>查一下現在空氣怎麼樣</b>\n"
-                "直接打縣市或測站的名字就好，像是 <code>台中</code>、<code>埔里</code>，"
-                "也可以傳定位找你附近的測站，下面的選單也可以點。\n\n"
-                "<i>不會記你的名字、帳號跟對話，定位也只會拿來算距離，算完就丟掉（詳見 /privacy）。</i>"
-            )
-            await update.message.reply_text(welcome, parse_mode=ParseMode.HTML, reply_markup=quick_reply_keyboard_v2(user_id))
-            await update.message.reply_text(
-                _crumb("設定常用縣市", 1, 2, "主選單 › 設定常用縣市")
-                + "第一次用，先選一個你最常查的縣市，主選單會先顯示它（也可以先跳過）：",
-                parse_mode=ParseMode.HTML,
-                reply_markup=home_region_inline(),
-            )
-            return
+    home = await asyncio.to_thread(get_home_county, user_id)
+    if home is None:
         welcome = (
-            f"<b>查一下現在空氣怎麼樣</b>\n"
-            f"歡迎回來！你常用的縣市是 <b>{html.escape(home)}</b>，直接點下面的快捷鍵，或打縣市、測站的名字來查。\n\n"
+            "<b>查一下現在空氣怎麼樣</b>\n"
+            "直接打縣市或測站的名字就好，像是 <code>台中</code>、<code>埔里</code>，"
+            "也可以傳定位找你附近的測站，下面的選單也可以點。\n\n"
             "<i>不會記你的名字、帳號跟對話，定位也只會拿來算距離，算完就丟掉（詳見 /privacy）。</i>"
         )
         await update.message.reply_text(welcome, parse_mode=ParseMode.HTML, reply_markup=quick_reply_keyboard_v2(user_id))
-        await update.message.reply_text("想查什麼，點下面：", reply_markup=main_menu_inline_v2(user_id))
+        await update.message.reply_text(
+            _crumb("設定常用縣市", 1, 2, "主選單 › 設定常用縣市")
+            + "第一次用，先選一個你最常查的縣市，主選單會先顯示它（也可以先跳過）：",
+            parse_mode=ParseMode.HTML,
+            reply_markup=home_region_inline(),
+        )
         return
     welcome = (
-        "<b>臺灣即時空氣品質查詢</b>\n"
-        "直接輸入縣市或測站名稱（如 <code>台中</code>、<code>埔里</code>），"
-        "或傳送定位找附近測站，也能從下方選單操作。\n\n"
-        "<i>不紀錄姓名、帳號與對話內容，定位僅即時計算距離（詳見 /privacy）。</i>"
+        f"<b>查一下現在空氣怎麼樣</b>\n"
+        f"歡迎回來！你常用的縣市是 <b>{html.escape(home)}</b>，直接點下面的快捷鍵，或打縣市、測站的名字來查。\n\n"
+        "<i>不會記你的名字、帳號跟對話，定位也只會拿來算距離，算完就丟掉（詳見 /privacy）。</i>"
     )
-    await update.message.reply_text(welcome, parse_mode=ParseMode.HTML, reply_markup=quick_reply_keyboard())
-    await update.message.reply_text("請選擇功能或區域：", reply_markup=main_menu_inline())
+    await update.message.reply_text(welcome, parse_mode=ParseMode.HTML, reply_markup=quick_reply_keyboard_v2(user_id))
+    await update.message.reply_text("想查什麼，點下面：", reply_markup=main_menu_inline_v2(user_id))
 
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):

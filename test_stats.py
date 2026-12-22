@@ -854,7 +854,7 @@ class ModularArchitectureTests(unittest.TestCase):
         self.assertNotIn("from admin ", kb_src)
         self.assertNotIn("import bot", admin_src)
         self.assertNotIn("from bot ", admin_src)
-        self.assertIn("def main_menu_inline(", kb_src)
+        self.assertIn("def main_menu_inline_v2(", kb_src)
         self.assertIn("def admin_panel_inline(", kb_src)
         self.assertIn("def configure_admin_runtime(", admin_src)
         self.assertIn("async def handle_admin_callback(", admin_src)
@@ -924,9 +924,8 @@ class ReliabilityAndAsyncTests(unittest.TestCase):
 
 
 class TelegramInterfaceV2Tests(unittest.TestCase):
-    """New interface (v2): menu sections, back/home rows, personalization,
-    dashboard header, shared formatting, command list, expired buttons.
-    Legacy builders/formatters are kept intact (see test_legacy_ui_kept)."""
+    """Interface (v2): menu sections, back/home rows, personalization,
+    dashboard header, shared formatting, command list, expired buttons."""
 
     def setUp(self):
         try:
@@ -956,18 +955,6 @@ class TelegramInterfaceV2Tests(unittest.TestCase):
     @staticmethod
     def _labels(markup):
         return [b.text for row in markup.inline_keyboard for b in row]
-
-    def test_legacy_ui_kept_intact(self):
-        kb_src = Path(__file__).with_name("keyboards.py").read_text(encoding="utf-8")
-        api_src = Path(__file__).with_name("aqi_api.py").read_text(encoding="utf-8")
-        for name in ("def main_menu_inline(", "def quick_reply_keyboard(",
-                     "def county_action_buttons(", "def notify_list_inline(",
-                     "def alert_list_inline(", "def pollutant_menu_inline("):
-            self.assertIn(name, kb_src)
-        for name in ("def format_county_html(", "def format_rank_html(",
-                     "def format_overview_html(", "def format_pollutant_html(",
-                     "def format_favorites_html("):
-            self.assertIn(name, api_src)
 
     def test_main_menu_v2_sections_and_callbacks(self):
         menu = self.kb.main_menu_inline_v2()

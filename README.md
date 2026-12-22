@@ -18,7 +18,9 @@ tw-aqi-bot/
 ├── keyboards.py      # 所有 Telegram Inline 與 Reply 互動鍵盤選單
 ├── admin.py          # 管理員總控面板、診斷指令、廣播推播與全系統 7 大模組自癒
 ├── aqi_api.py        # 環境部 API 串接、記憶體與磁碟快照降級快取、HTML 卡片格式化
-├── chart.py          # Matplotlib 執行緒安全繪圖（縣市、雙城、污染物、總覽、趨勢圖）
+├── chart.py          # 繪圖排程介面（子程序渲染＋16MB 記憶體快取上限）
+├── chart_render.py   # Matplotlib 實際繪圖實作（縣市、雙城、污染物、總覽、趨勢圖）
+├── chart_worker.py   # 單次繪圖子程序（畫完即退出以釋放記憶體）
 ├── ai_chat.py        # AI 問答、模型熔斷冷卻、健康備援鎖定與主動探測修復
 ├── monitor.py        # 告警節流派送（Telegram / Resend / SMTP）、日誌緩衝匯總與模型清單檢測
 ├── cloud_sync.py     # GitHub Gist 雙向備份還原、失敗佇列重試與容器 JSON 損毀自癒
@@ -27,6 +29,7 @@ tw-aqi-bot/
 ├── stats.py          # UTC+8 匿名查詢統計、7 日趨勢與 CSV 報表匯出
 ├── test_stats.py     # 完整自動化單元測試（統計、排程、AI 自癒、全系統自癒）
 ├── Dockerfile        # Render 輕量非 root Docker 建置檔（含 fonts-noto-cjk）
+├── .dockerignore     # 排除測試檔、文件、金鑰與暫存資料避免進入映像檔
 ├── requirements.txt  # Python 套件相依清單
 └── .env.example      # 環境變數範本
 ```

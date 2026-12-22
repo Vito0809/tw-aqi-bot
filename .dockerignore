@@ -1,0 +1,13 @@
+.git
+.github
+.gitignore
+__pycache__
+*.py[cod]
+.env
+.env.*
+assets
+*.md
+*.json
+*.csv
+*.log
+test_stats.py

@@ -31,7 +31,10 @@ GROQ_FALLBACK_MODELS = [
 ]
 COOLDOWN_SEC = 4.0
 MODEL_COOLDOWN_SEC = 600.0
+MODEL_BACKOFF_STEPS = (60.0, 180.0, MODEL_COOLDOWN_SEC)
 MODEL_DEPRECATED_COOLDOWN_SEC = 1800.0
+TRANSIENT_FAILURE_THRESHOLD = 2
+_DEPRECATED_HINTS = ("decommissioned", "model_not_found", "not found", "does not exist", "invalid model", "unknown model")
 MAX_HISTORY_TURNS = 6
 MAX_USERS_IN_MEM = 200
 HISTORY_TTL_SEC = 7200.0
@@ -41,6 +44,7 @@ _histories: dict[int, list[dict[str, str]]] = {}
 _last_call: dict[int, float] = {}
 _active_model_override: str | None = None
 _model_cooldown_until: dict[str, float] = {}
+_model_fail_streak: dict[str, int] = {}
 _last_probe_status: dict[str, object] = {
     "ok": True,
     "repaired": False,
@@ -142,6 +146,51 @@ def get_candidate_models(available_models: set[str] | None = None) -> list[str]:
     return ordered
 
 
+def _is_model_deprecated_error(status_code: int | None, detail: str) -> bool:
+    if status_code == 404:
+        return True
+    low = (detail or "").lower()
+    return any(h in low for h in _DEPRECATED_HINTS)
+
+
+def _parse_retry_after(resp) -> float | None:
+    headers = getattr(resp, "headers", None)
+    if not headers or not hasattr(headers, "get"):
+        return None
+    raw = str(headers.get("Retry-After") or headers.get("retry-after") or "").strip()
+    if not raw:
+        return None
+    try:
+        val = float(raw)
+        if val > 0:
+            return max(10.0, min(MODEL_COOLDOWN_SEC, val))
+    except ValueError:
+        return None
+    return None
+
+
+def _record_model_failure(
+    model: str,
+    *,
+    immediate_cooldown: bool = False,
+    cooldown_sec: float | None = None,
+) -> float | None:
+    global _active_model_override
+    now = time.monotonic()
+    with _lock:
+        streak = _model_fail_streak.get(model, 0) + 1
+        _model_fail_streak[model] = streak
+        if not immediate_cooldown and streak < TRANSIENT_FAILURE_THRESHOLD:
+            return None
+        if cooldown_sec is None:
+            idx = min(streak - 1, len(MODEL_BACKOFF_STEPS) - 1)
+            cooldown_sec = MODEL_BACKOFF_STEPS[idx]
+        _model_cooldown_until[model] = max(_model_cooldown_until.get(model, 0.0), now + cooldown_sec)
+        if _active_model_override == model:
+            _active_model_override = None
+        return cooldown_sec
+
+
 def _mark_model_unhealthy(model: str, cooldown_sec: float = MODEL_COOLDOWN_SEC) -> None:
     global _active_model_override
     now = time.monotonic()
@@ -157,6 +206,7 @@ def _promote_active_model(model: str) -> tuple[bool, str]:
     with _lock:
         prev_active = _active_model_override or primary
         _model_cooldown_until.pop(model, None)
+        _model_fail_streak.pop(model, None)
         _active_model_override = None if model == primary else model
         new_active = _active_model_override or primary
         return new_active != prev_active, prev_active
@@ -192,6 +242,7 @@ def reset_llm_runtime_state() -> None:
         _last_call.clear()
         _active_model_override = None
         _model_cooldown_until.clear()
+        _model_fail_streak.clear()
         _last_probe_status = {
             "ok": True,
             "repaired": False,
@@ -579,13 +630,26 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
                     f"HTTP 401（模型：{candidate_model}）",
                     "請檢查並更新 Render 的 LLM_API_KEY",
                 )
-                return "AI 模型金鑰無效（HTTP 401），請檢查 Render 的 LLM_API_KEY 是否正確且無多餘空白。"
+                return "問答服務暫時異常（HTTP 401），已通知管理員處理。"
             if resp.status_code in (400, 404, 429, 500, 502, 503, 504):
                 last_detail = _extract_error_detail(resp)
-                cd = MODEL_DEPRECATED_COOLDOWN_SEC if resp.status_code in (400, 404) else MODEL_COOLDOWN_SEC
-                _mark_model_unhealthy(candidate_model, cd)
                 failed_models.append(candidate_model)
-                logger.warning("模型 %s 呼叫失敗（%s），暫時熔斷並切換下一個備援模型", candidate_model, last_detail)
+                if _is_model_deprecated_error(resp.status_code, last_detail):
+                    _record_model_failure(candidate_model, immediate_cooldown=True, cooldown_sec=MODEL_DEPRECATED_COOLDOWN_SEC)
+                    logger.warning("模型 %s 疑似已下線（%s），熔斷並切換備援", candidate_model, last_detail)
+                elif resp.status_code == 400:
+                    # Non-model 400 (e.g. bad request / prompt issue): fall back without quarantining the model.
+                    logger.warning("模型 %s 回傳請求錯誤（%s），暫不熔斷，嘗試下一個模型", candidate_model, last_detail)
+                elif resp.status_code == 429:
+                    retry_after = _parse_retry_after(resp)
+                    _record_model_failure(candidate_model, immediate_cooldown=True, cooldown_sec=retry_after)
+                    logger.warning("模型 %s 遭遇限流（%s），暫時冷卻並切換備援", candidate_model, last_detail)
+                else:
+                    cd = _record_model_failure(candidate_model)
+                    if cd is not None:
+                        logger.warning("模型 %s 連續失敗（%s），冷卻 %ds 並切換備援", candidate_model, last_detail, int(cd))
+                    else:
+                        logger.warning("模型 %s 暫時失敗（%s），本次改用備援模型", candidate_model, last_detail)
                 continue
             resp.raise_for_status()
             data = resp.json()
@@ -595,18 +659,18 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
                 succeeded_model = candidate_model
                 break
             last_detail = f"{candidate_model} 回傳空白內容（finish_reason={choice.get('finish_reason')}）"
-            _mark_model_unhealthy(candidate_model, MODEL_COOLDOWN_SEC)
+            _record_model_failure(candidate_model)
             failed_models.append(candidate_model)
             logger.warning("模型 %s 回傳空白內容：%s", candidate_model, last_detail)
         except requests.Timeout:
             last_detail = f"{candidate_model} 回應逾時"
-            _mark_model_unhealthy(candidate_model, MODEL_COOLDOWN_SEC)
+            _record_model_failure(candidate_model)
             failed_models.append(candidate_model)
-            logger.warning("模型 %s 回應逾時，暫時熔斷並切換下一個備援模型", candidate_model)
+            logger.warning("模型 %s 回應逾時，切換下一個備援模型", candidate_model)
             continue
         except requests.RequestException as exc:
             last_detail = f"{candidate_model} 連線失敗：{exc}"
-            _mark_model_unhealthy(candidate_model, MODEL_COOLDOWN_SEC)
+            _record_model_failure(candidate_model)
             failed_models.append(candidate_model)
             logger.warning("模型 %s 連線異常（%s），切換下一個備援模型", candidate_model, exc)
             continue
@@ -616,14 +680,13 @@ def ask_llm(user_id: int, question: str, keep_history: bool = True) -> str:
             break
 
     if not reply:
-        detail_hint = f"（{last_detail[:120]}）" if last_detail else ""
         report_issue(
             "llm_down",
             "AI 模型全部備援呼叫失敗",
             last_detail or "未知錯誤",
             f"已自動嘗試 {len(candidates)} 個備援模型",
         )
-        return f"現在連不到問答服務，晚點再試一次。"
+        return "現在連不到問答服務，晚點再試一次。"
 
     changed, prev_active = _promote_active_model(succeeded_model)
     if changed and failed_models and succeeded_model != primary_model:

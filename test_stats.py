@@ -444,6 +444,58 @@ class LLMAutoRepairTests(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertFalse(res["repaired"])
 
+    def test_generic_400_does_not_quarantine_model_but_deprecated_does(self):
+        def fake_generic_400(url, headers=None, json=None, timeout=None):
+            if json["model"] == "openai/gpt-oss-120b":
+                return self._mock_resp(400, {"error": {"message": "context length exceeded"}})
+            return self._mock_resp(200, {"choices": [{"message": {"content": "ok"}}]})
+
+        with patch.object(self.ai_chat.requests, "post", side_effect=fake_generic_400), \
+             patch.object(self.ai_chat, "report_issue"):
+            reply = self.ai_chat.ask_llm(1010, "hi", keep_history=False)
+        self.assertEqual(reply, "ok")
+        self.assertNotIn("openai/gpt-oss-120b", self.ai_chat.get_llm_status()["cooled_down_models"])
+
+        self.ai_chat.reset_llm_runtime_state()
+
+        def fake_deprecated_400(url, headers=None, json=None, timeout=None):
+            if json["model"] == "openai/gpt-oss-120b":
+                return self._mock_resp(400, {"error": {"message": "model has been decommissioned"}})
+            return self._mock_resp(200, {"choices": [{"message": {"content": "ok2"}}]})
+
+        with patch.object(self.ai_chat.requests, "post", side_effect=fake_deprecated_400), \
+             patch.object(self.ai_chat, "report_issue"):
+            reply2 = self.ai_chat.ask_llm(1011, "hi", keep_history=False)
+        self.assertEqual(reply2, "ok2")
+        cooled = self.ai_chat.get_llm_status()["cooled_down_models"]
+        self.assertIn("openai/gpt-oss-120b", cooled)
+        self.assertGreater(cooled["openai/gpt-oss-120b"], 1000)
+
+    def test_429_respects_retry_after_and_transient_streak(self):
+        resp_429 = self._mock_resp(429, {"error": {"message": "rate limit"}})
+        resp_429.headers = {"Retry-After": "45"}
+        self.assertEqual(self.ai_chat._parse_retry_after(resp_429), 45.0)
+        resp_bad = self._mock_resp(429, {})
+        resp_bad.headers = {"Retry-After": "not-a-number"}
+        self.assertIsNone(self.ai_chat._parse_retry_after(resp_bad))
+
+        self.assertIsNone(self.ai_chat._record_model_failure("m1"))
+        self.assertNotIn("m1", self.ai_chat.get_llm_status()["cooled_down_models"])
+        cd = self.ai_chat._record_model_failure("m1")
+        self.assertEqual(cd, self.ai_chat.MODEL_BACKOFF_STEPS[1])
+        self.assertIn("m1", self.ai_chat.get_llm_status()["cooled_down_models"])
+
+    def test_401_user_reply_hides_render_internals(self):
+        with patch.object(
+            self.ai_chat.requests,
+            "post",
+            return_value=self._mock_resp(401, {"error": {"message": "invalid api key"}}),
+        ), patch.object(self.ai_chat, "report_issue"):
+            reply = self.ai_chat.ask_llm(1012, "hi", keep_history=False)
+        self.assertIn("401", reply)
+        self.assertNotIn("Render", reply)
+        self.assertNotIn("LLM_API_KEY", reply)
+
 
 class FullStackSelfHealTests(unittest.TestCase):
     def setUp(self):
